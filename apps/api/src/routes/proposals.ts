@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
-import { requireAdapterCapability, type SupportAdapter } from "@osas/adapter";
+import {
+  AdapterIdempotencyConflictError,
+  requireAdapterCapability,
+  type SupportAdapter,
+  type ToolContext,
+} from "@osas/adapter";
 import type { Capability, ActionProposal, ProposalStatus } from "@osas/core";
 import { deepEqual } from "@osas/policy-engine";
 import { SPEC_VERSION, SchemaInvalidError, ConflictError } from "../plugins.js";
@@ -20,8 +25,56 @@ const EXECUTE_CAPABILITY: Partial<Record<ActionProposal["actionType"], Capabilit
   refund: "ecommerce.refund.execute",
 };
 
+type ProposalInput = Omit<ActionProposal, "id" | "specVersion" | "status" | "createdAt" | "updatedAt">;
+
+async function serializeProposalRequest<T>(
+  tails: Map<string, Promise<void>>,
+  key: string,
+  task: () => Promise<T>,
+): Promise<T> {
+  const previous = tails.get(key) ?? Promise.resolve();
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const tail = previous.then(() => gate);
+  tails.set(key, tail);
+  await previous;
+  try {
+    return await task();
+  } finally {
+    release();
+    if (tails.get(key) === tail) tails.delete(key);
+  }
+}
+
+async function findProposalReplay(
+  adapter: SupportAdapter,
+  ctx: ToolContext,
+  input: ProposalInput,
+): Promise<ActionProposal | undefined> {
+  const existing = (await adapter.listProposals(ctx, {})).find(
+    (proposal) => proposal.idempotencyKey === input.idempotencyKey,
+  );
+  if (!existing) return undefined;
+  const content = (proposal: ActionProposal | ProposalInput) => ({
+    caseId: proposal.caseId,
+    profile: proposal.profile,
+    actionType: proposal.actionType,
+    reasonCode: proposal.reasonCode,
+    params: proposal.params,
+    amount: proposal.amount ?? null,
+    evidenceIds: proposal.evidenceIds,
+  });
+  if (!deepEqual(content(existing), content(input))) {
+    throw new ConflictError(
+      `idempotencyKey '${input.idempotencyKey}' was already used with different proposal content`,
+    );
+  }
+  return existing;
+}
+
 export async function proposalRoutes(app: FastifyInstance): Promise<void> {
   const adapter: SupportAdapter = app.adapter;
+  const proposalRequestTails = new Map<string, Promise<void>>();
 
   app.get("/v1/proposals", async (req) => {
     const q = req.query as { caseId?: string; status?: ProposalStatus };
@@ -69,55 +122,39 @@ export async function proposalRoutes(app: FastifyInstance): Promise<void> {
       evidenceIds: candidate.evidenceIds,
       idempotencyKey: candidate.idempotencyKey,
       policyDecision: candidate.policyDecision,
-    } as Omit<ActionProposal, "id" | "specVersion" | "status" | "createdAt" | "updatedAt">;
+    } as ProposalInput;
 
-    // Idempotent creation: the idempotencyKey is the replay boundary for the
-    // whole request, not just for execution (CONTRACTS.md §9). A replay with
-    // identical content returns the stored proposal and performs no side
-    // effects (no second audit event). The lookup is a scan here; real
-    // adapters SHOULD push it down to the store.
-    const existing = (await adapter.listProposals(ctx, {})).find(
-      (p) => p.idempotencyKey === input.idempotencyKey,
+    return serializeProposalRequest(
+      proposalRequestTails,
+      JSON.stringify([ctx.tenantId, input.idempotencyKey]),
+      async () => {
+        const existing = await findProposalReplay(adapter, ctx, input);
+        if (existing) return reply.code(200).send({ ...existing, replayed: true });
+
+        let proposal: ActionProposal;
+        try {
+          proposal = await adapter.createActionProposal(ctx, input);
+        } catch (err) {
+          if (
+            err instanceof AdapterIdempotencyConflictError ||
+            (err as { name?: string }).name === "AdapterIdempotencyConflictError"
+          ) {
+            const replay = await findProposalReplay(adapter, ctx, input);
+            if (replay) return reply.code(200).send({ ...replay, replayed: true });
+          }
+          throw err;
+        }
+        await audit(adapter, ctx, {
+          caseId: proposal.caseId,
+          proposalId: proposal.id,
+          eventType: "proposal_created",
+          actorType: "system",
+          actorId: "osas-api",
+          detail: { actionType: proposal.actionType, requestedBy: proposal.requestedBy },
+        }, app.auditStore);
+        return reply.code(201).send(proposal);
+      },
     );
-    if (existing) {
-      const sameContent = deepEqual(
-        {
-          caseId: existing.caseId,
-          profile: existing.profile,
-          actionType: existing.actionType,
-          reasonCode: existing.reasonCode,
-          params: existing.params,
-          amount: existing.amount ?? null,
-          evidenceIds: existing.evidenceIds,
-        },
-        {
-          caseId: input.caseId,
-          profile: input.profile,
-          actionType: input.actionType,
-          reasonCode: input.reasonCode,
-          params: input.params,
-          amount: input.amount ?? null,
-          evidenceIds: input.evidenceIds,
-        },
-      );
-      if (!sameContent) {
-        throw new ConflictError(
-          `idempotencyKey '${input.idempotencyKey}' was already used with different proposal content`,
-        );
-      }
-      return reply.code(200).send({ ...existing, replayed: true });
-    }
-
-    const proposal = await adapter.createActionProposal(ctx, input);
-    await audit(adapter, ctx, {
-      caseId: proposal.caseId,
-      proposalId: proposal.id,
-      eventType: "proposal_created",
-      actorType: "system",
-      actorId: "osas-api",
-      detail: { actionType: proposal.actionType, requestedBy: proposal.requestedBy },
-    }, app.auditStore);
-    return reply.code(201).send(proposal);
   });
 
   app.post("/v1/proposals/:id/evaluate", async (req) => {

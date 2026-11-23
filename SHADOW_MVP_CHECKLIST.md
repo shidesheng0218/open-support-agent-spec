@@ -27,80 +27,37 @@ curl -X POST http://localhost:3001/v1/approvals/appr_xxx/decide \
 # 预期: {"error":{"code":"FORBIDDEN",...}}
 ```
 
-### 2. P0-3 持久化边界（二选一）
+### ✅ 2. P0-3 核心对象持久化（已完成）
 
-**方案 A：实现 Postgres SupportAdapter**（推荐，但工作量大）
-- 创建 `packages/store-postgres/src/support-adapter.ts`
-- 实现 `proposals/approvals/evidence/cases/customers/handoffs` 的 CRUD
-- 使用现有 `store-postgres` 包的 pool 和迁移
-- 在 `apps/api/src/app.ts:141-143` 根据 `OSAS_STORAGE=postgres` 选择适配器
+- `PostgresSupportAdapter` 持久化工单、客户、证据、提案、审批、接管和审计等核心对象。
+- `apps/api/src/index.ts` 不再预选内存适配器；`buildApp` 统一装配，并在初始化完成后注册最终实例。
+- `SEED_DEMO=false` 使用真正为空的内存后端，不再隐式加载演示提案。
+- `apps/api/src/postgres-runtime.test.ts` 使用真实 PostgreSQL 验证提案和审计跨重启保留。
 
-**方案 B：明确文档边界**（快速，但接受重启风险）
-- 在 `README.md`、`docker-compose.yml.example`、启动日志中添加：
-  ```
-  警告：当前 Postgres 模式仅持久化执行账本、策略版本、审计镜像、
-  治理控制面、ShadowRun 和模型用量。
-  提案、审批、证据、工单、客户、接管和售后案例仍保存在进程内存中，
-  重启后丢失。生产部署前需实现持久化适配器。
-  ```
-- 在 `apps/api/src/index.ts` 启动时打印：
-  ```typescript
-  if (storageMode === 'postgres' && adapter instanceof MockSupportAdapter) {
-    logger.warn('⚠️  Postgres mode: execution/policy/governance persistent, proposals/approvals IN MEMORY');
-  }
-  ```
-
-**快速验证**：
+验证：
 ```bash
-# 启动 API
-OSAS_STORAGE=postgres DATABASE_URL=postgres://... pnpm start:api
-# 创建提案 → 重启 → 尝试 GET /v1/proposals → 应返回空（方案B）或原记录（方案A）
+DATABASE_URL=postgres://osas:osas@127.0.0.1:55432/osas \
+  pnpm --filter @osas/api exec vitest run src/postgres-runtime.test.ts
 ```
 
-### 3. P0-4 审计链重启修复
+### ✅ 3. P0-4 审计链重启与多实例（已完成）
 
-**修复内容**（`packages/policy-engine/src/audit-chain.ts` 或 `packages/mock-backend/src/mock-adapter.ts`）：
-```typescript
-// 在适配器启动时，如果 auditStore 是 Postgres，从数据库 hydrate 链头
-async function hydrateAuditChainHeads(
-  store: PostgresAuditStore,
-  tenantIds: string[]
-): Promise<Map<string, { sequence: number; previousHash: string }>> {
-  const heads = new Map();
-  for (const tenantId of tenantIds) {
-    const latest = await store.getLatestEvent(tenantId);
-    if (latest) {
-      heads.set(tenantId, {
-        sequence: latest.sequence,
-        previousHash: latest.hash
-      });
-    }
-  }
-  return heads;
-}
-```
-
-**或简化方案**（如果暂不修改 MockAdapter）：
-- 在 `apps/api/src/app.ts` 启动日志警告：
-  ```
-  ⚠️  审计链在进程内存，重启后 sequence 从 1 开始。
-  /v1/audit/verify 读取内存链头，无法验证 Postgres 镜像完整性。
-  ```
+- 审计追加在数据库事务内创建/锁定租户行，读取最新链头并写入下一事件。
+- 不再以进程内 Map 作为序号权威；两个应用实例共享同一租户链。
+- 所有领域 ID 使用 UUID，避免实例间时间戳/计数器碰撞。
+- `packages/store-postgres/src/postgres-support-adapter.test.ts` 覆盖 20 个跨实例并发事件和 ID 冲突回归。
 
 ---
 
-## 二、可延后（不影响 Shadow 试点）
+## 二、其他上线前事项
 
-### 4. P0-2 证据语义绑定
+### ✅ 4. P0-2 基础证据语义绑定（已完成）
 
-**影响**：Shadow 模式下证据缺失会导致策略 `block`，但不影响真实数据安全。你可以先积累"策略认为证据不足"的案例，人工复盘后再补充绑定逻辑。
-
-**延后依据**：
-- 当前 Chatwoot 可选 Shopify 证据只检查邮箱匹配，不检查可退余额、订单归属、币种
-- `apps/api/src/routes/chat.ts:57-116` 的自动捕获证据未校验语义
-- Shadow 不写真实退款，因此不会造成资金风险
-
-**何时必须做**：进入 sandbox 模式（合成执行）之前。
+- 策略引擎校验证据租户和案件（证据带 `caseId` 时）。
+- 提案提供 `orderId` / `customerId` 时，证据来源或结构化数据必须对应。
+- 证据明确给出币种时，不得与动作金额冲突。
+- TypeScript 与 Python 参考实现均有错绑证据回归测试。
+- 真实店铺中的外部身份、订单归属和可退余额仍须在部署侧验证；这不等于 Live 执行已开放。
 
 ### 5. P0-5 依赖漏洞
 
@@ -280,7 +237,7 @@ curl http://localhost:3001/.well-known/osas
 
 **达标后才考虑**：
 - 进入 sandbox 模式（合成执行，非真实写操作）
-- 补充 P0-2 证据语义绑定
+- 持续校准证据语义，并在真实部署中验证外部身份、订单归属与可退余额
 - 补充 P0-5 依赖漏洞修复
 - 真实 Shopify/Stripe/支付渠道集成（需要 live 模式，目前该模式被项目禁用）
 
@@ -292,8 +249,8 @@ curl http://localhost:3001/.well-known/osas
 - **Shadow**：模型建议 + 策略评估 + 审批流程全真实，但**绝不调用适配器的 executeAction**，只记录"本来会做什么"到 ShadowRun。
 - **Sandbox**：会调用 `SandboxSupportAdapter.executeAction()`，返回合成的成功/失败，适用于测试幂等/对账逻辑，但仍**不写真实退款/额度/订单**。
 
-### Q2: 为什么 P0-2 证据绑定可以延后？
-Shadow 不执行真实写操作，证据不足只会导致策略 `block`，不会造成资金风险。你可以先积累"策略认为证据不足但人工判断实际充分"的案例，用于校准证据规则，再实现绑定逻辑。
+### Q2: P0-2 证据绑定还需要做什么？
+基础绑定已实现：策略引擎会拒绝租户、案件、订单、客户或已知币种不匹配的证据。Shadow 仍可用于校准更具体的业务语义，例如真实外部身份、订单归属和可退余额；这些部署侧验证不代表可以开启 Live。
 
 ### Q3: 如果我只有 Zendesk，没有 Chatwoot，怎么做 Shadow？
 Zendesk 没有 stock webhook worker，你需要：
@@ -305,46 +262,40 @@ Zendesk 没有 stock webhook worker，你需要：
 不会。`apps/web/src/pages/Agent.tsx:104-106` 的按钮文本是误导性的；实际执行逻辑在 `apps/api/src/routes/approvals.ts:129-162`，只有 `app.executionMode.mode === "sandbox"` 才调用 `runExecution()`。Shadow 模式下，审批只会更新 `proposal.status = "approved"`，不会调用适配器。
 
 ### Q5: 重启后审计链会断吗？
-**当前会**。`MockSupportAdapter` 的链头在进程内存，重启后 `sequence` 从 1 开始，可能与 Postgres 镜像里的 `(tenantId, sequence)` 冲突。P0-4 修复或文档化风险后，你可以选择：
-- 方案 A：实现 hydrate，启动时从 Postgres 读取每个租户的最新 sequence/hash
-- 方案 B：接受审计链重启断裂，在运维文档中标注"重启后审计 sequence 从 1 开始，/v1/audit/verify 仅验证本次运行的事件"
+**Postgres 模式不会。** 每次追加都在事务内锁定租户并读取数据库最新链头，重启和多实例共享同一连续链。`postgres-runtime.test.ts` 验证跨重启验链，`postgres-support-adapter.test.ts` 验证多实例并发。纯内存 Mock 模式仍不保证重启持久性，不能用于生产持久化。
 
 ---
 
 ## 六、下一步
 
-1. **立即验证 P0-1 修复**：
+1. **运行默认发布门禁**：
    ```bash
-   cd /Users/eastbuy/Documents/出海going/a社开源agent/open-support-agent-spec
-   pnpm typecheck  # 应全部通过
-   pnpm --filter @osas/api run test  # 验证授权测试
+   pnpm typecheck
+   pnpm test
+   pnpm eval:policy
+   pnpm eval:after-sales
+   pnpm eval:controlled
    ```
 
-2. **选择 P0-3 方案**：
-   - 方案 A（实现 Postgres SupportAdapter）：工作量约 2-3 天，但彻底解决持久化问题
-   - 方案 B（文档化边界）：工作量约 2 小时，但接受重启丢失提案/审批
-
-3. **选择 P0-4 方案**：
-   - 实现 hydrate：工作量约 4 小时
-   - 文档化风险：工作量约 1 小时
-
-4. **配置环境变量**：复制本清单的"环境变量配置"，填写你的 IDP、数据库、LLM、渠道凭证
-
-5. **启动并验证**：
+2. **使用真实 PostgreSQL 运行持久化和并发测试**：
    ```bash
-   pnpm db:migrate  # 如果用 postgres
+   DATABASE_URL=postgres://... pnpm --filter @osas/store-postgres test
+   DATABASE_URL=postgres://... pnpm --filter @osas/api exec vitest run src/postgres-runtime.test.ts
+   ```
+
+3. **配置环境变量**：填写 IDP、数据库、LLM 和渠道凭证；生产保持 JWT、Postgres、Shadow，Conformance 关闭。
+
+4. **启动并验证**：
+   ```bash
+   pnpm db:migrate
    pnpm start:api
-   curl http://localhost:3001/.well-known/osas | jq '.executionMode'
-   # 应返回 "shadow"
+   curl http://localhost:3001/.well-known/osas
    ```
 
-6. **设计人工复盘流程**：
-   - 每天/每周定时查看 `GET /v1/shadow/runs?status=pending`
-   - 对照真实工单，标记 `accept/modify/reject`
-   - 记录误拦截/漏放案例，用于策略调整
+5. **设计人工复盘流程**：定期查看待审核 ShadowRun，对照真实工单记录接受、修改或拒绝，并跟踪策略原因、成本和延迟。
 
-7. **运行 2-4 周后评估准确率**，达标后再考虑进入 sandbox 或补充 P0-2/P0-5。
+6. **运行 2–4 周后评估**：继续处理真实外部服务演练、P0-5 依赖审计和部署侧证据语义；不要因为测试通过就开启 Live。
 
 ---
 
-**总结**：当前 P0-1 已修复，P0-3/P0-4 需要你选择快速方案（文档化）或完整方案（代码实现），P0-2/P0-5 可延后到 sandbox 之前。Shadow 试点的核心价值是**积累真实准确率数据**，而不是追求完美的持久化或证据校验——那些是进入 sandbox/live 之前的门槛。
+**总结**：P0-1、P0-2 基础绑定、P0-3 和 P0-4 已实现并有回归测试。当前重点是用 Shadow 积累真实准确率数据、完成外部服务和 JWT 验证，以及单独处理依赖漏洞；Live 仍保持禁用。

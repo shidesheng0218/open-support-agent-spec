@@ -24,7 +24,7 @@
 
 <br />
 
-| 20 个 MCP 工具 | 3 个 Profile | 220 条合成评测用例 | 345 项兼容 + 51 项黑盒检查 |
+| 20 个 MCP 工具 | 3 个 Profile | 220 条合成评测用例 | 346 项兼容 + 51 项黑盒检查 |
 |---|---|---|---|
 | Core、电商、SaaS | Schema 驱动契约 | 离线、CI 硬门禁 | HTTP 黑盒一致性 |
 
@@ -94,8 +94,8 @@ docker compose up --build
 | 已验证 | 尚未验证 |
 |---|---|
 | 真实 Chatwoot 4.18.0：签名投递被接受，伪造和缺失签名被拒绝，重放被识别，恰好一条私有备注，无循环。用 [`scripts/e2e-chatwoot.sh`](scripts/e2e-chatwoot.sh) 连续 5 次均为 11/11。 | 真实 Shopify 店铺（单元测试使用伪造的 HTTP 客户端）。 |
-| 接收器、worker 和 Shopify 证据的单元测试。 | 真实 LLM（仅用过 mock）、Postgres 存储、`jwt` 认证模式。 |
-| | 并发、重试、Chatwoot 不可达、OSAS 重启。 |
+| 接收器、worker 和 Shopify 证据的单元测试。Postgres 迁移、提案/审计跨重启、多实例审计分配和幂等竞争已由真实数据库测试覆盖。 | 真实 LLM（仅有 mock 与伪造 HTTP 客户端契约测试）、真实 Slack 工作区、`jwt` 认证模式。 |
+| | Chatwoot 投递并发、重试、Chatwoot 不可达、处理 Chatwoot 消息期间 OSAS 重启。 |
 
 需要了解的限制：Chatwoot 联系人是 `unverified`、地区为 `ZZ`，所以即使有订单证据，退款依然会被拦截。
 网页挂件里的邮箱可以自行填写，邮箱匹配只能降低风险，不能证明身份。端到端脚本需要 Docker 和约 4 GB
@@ -307,7 +307,7 @@ docs/  rfcs/  .github/workflows/  docker-compose.yml
 
 ```bash
 pnpm typecheck      # 全 workspace 严格 TS
-pnpm test           # 构建 + 全部单测（含 345 项兼容套件）
+pnpm test           # 构建 + 全部单测（含 346 项兼容套件）
 pnpm test:compat    # 白盒兼容套件 → tests/compat/report/latest.json
 pnpm osas:compat -- --target http://localhost:3001   # 黑盒 runner
 pnpm eval:policy    # 带硬门禁的离线策略评测

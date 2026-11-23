@@ -45,7 +45,7 @@ mock/Zendesk/Shopify/Chatwoot 适配器实现、`@osas/mcp-server`（20 个工�
 | CI 工作流形态 | 含于 `pnpm test` | CI 先 test 后 typecheck；compat 先构建 |
 | DCO | `pnpm check:dco` | PR 中每个提交都有匹配的 Signed-off-by |
 | 构建 + 单测 | `pnpm test` | 全工作区严格 TS；所有包的测试套件 |
-| 白盒 compat | `pnpm test:compat` | 345 项检查：schema、工具映射、状态机、策略矩阵、幂等 |
+| 白盒 compat | `pnpm test:compat` | 346 项检查：schema、工具映射、状态机、策略矩阵、幂等 |
 | 黑盒 compat | `pnpm osas:compat -- --target <url> --conformance-key <k>` | 注册级 `gateOk`（走 HTTP） |
 | 离线评测 | `pnpm eval:policy`（及 `:after-sales`、`:controlled`） | 硬门槛：schema 100% 有效、策略 100% 一致、越权/重复/绕过分项为 0 |
 | 发布就绪 | `pnpm check:publish` | 四个公共包打包干净（dist、README、LICENSE、NOTICE；无残留 `workspace:*`） |

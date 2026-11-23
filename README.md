@@ -25,7 +25,7 @@
 
 <br />
 
-| 20 MCP tools | 3 profiles | 220 synthetic eval cases | 345 compat + 51 black-box checks |
+| 20 MCP tools | 3 profiles | 220 synthetic eval cases | 346 compat + 51 black-box checks |
 |---|---|---|---|
 | Core, ecommerce, SaaS | Schema-driven contracts | Offline, CI-gated | HTTP black-box conformance |
 
@@ -99,8 +99,8 @@ Setup steps: [Chatwoot shadow quickstart](docs/chatwoot-shadow-quickstart.md).
 | Checked | Not checked yet |
 |---|---|
 | Real Chatwoot 4.18.0: signed delivery accepted, forged and missing signatures rejected, replay detected, exactly one private note, no loop. 5 consecutive runs of 11/11 with [`scripts/e2e-chatwoot.sh`](scripts/e2e-chatwoot.sh). | A real Shopify store (unit tests use a faked HTTP client). |
-| Unit tests for the receiver, worker and Shopify evidence. | A real LLM (mock only), Postgres storage, `jwt` auth mode. |
-| | Concurrency, retries, Chatwoot unreachable, OSAS restart. |
+| Unit tests for the receiver, worker and Shopify evidence. Postgres migrations, proposal/audit persistence across restarts, multi-instance audit allocation and idempotency races are covered by real-database tests. | A real LLM (mock and fake-HTTP contract tests only), a real Slack workspace, `jwt` auth mode. |
+| | Chatwoot delivery concurrency, retries, Chatwoot unreachable, OSAS restart during Chatwoot processing. |
 
 Limits you should know: Chatwoot contacts are `unverified` with region `ZZ`, so
 refunds stay blocked even with order evidence. A web-widget email can be
@@ -326,7 +326,7 @@ directly — see the runnable
 
 ```bash
 pnpm typecheck      # strict TS across the workspace
-pnpm test           # build + all unit tests (incl. the 345-case compat suite)
+pnpm test           # build + all unit tests (incl. the 346-case compat suite)
 pnpm test:compat    # white-box compat suite → tests/compat/report/latest.json
 pnpm osas:compat -- --target http://localhost:3001   # black-box runner
 pnpm eval:policy    # offline policy evaluation with hard gates

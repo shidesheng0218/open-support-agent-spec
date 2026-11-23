@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "./app.js";
+import { captureOrderEvidence } from "./test-evidence.js";
 
 const TENANT = "tenant_demo";
 
@@ -95,12 +96,17 @@ describe("after-sales intake and evaluation", () => {
   });
 
   it("requires approval for a refund above the tenant threshold", async () => {
+    const evidence = await captureOrderEvidence(app, {
+      caseId: "case_refund",
+      orderId: "ord_large",
+      total: { currency: "USD", minorUnits: 90000 },
+    });
     const created = await intake({
       scenarioCode: "refund_request",
       caseId: "case_refund",
       orderId: "ord_large",
       amount: { currency: "USD", minorUnits: 7500 },
-      evidenceIds: ["ev_ord_small"],
+      evidenceIds: [evidence.id],
       idempotencyKey: "after_refund_over_limit_1",
     });
     const evaluated = await app.inject({
@@ -225,11 +231,16 @@ describe("after-sales sandbox lifecycle", () => {
   it("keeps exchange fulfillment in human_handoff when approval cannot execute it", async () => {
     await app.close();
     app = await buildApp({ logger: false, env: { OSAS_EXECUTION_MODE: "sandbox" } });
+    const evidence = await captureOrderEvidence(app, {
+      caseId: "case_refund",
+      orderId: "ord_exch_instock",
+      total: { currency: "USD", minorUnits: 5000 },
+    });
     const created = await intake({
       scenarioCode: "exchange_request",
       caseId: "case_refund",
       orderId: "ord_exch_instock",
-      evidenceIds: ["ev_ord_small"],
+      evidenceIds: [evidence.id],
       idempotencyKey: "after_exchange_approval_guard_1",
     });
     const caseId = created.json().case.id as string;

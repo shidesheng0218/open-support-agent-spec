@@ -51,7 +51,7 @@ them is a security regression, not a design choice:
 | CI workflow shape | part of `pnpm test` | CI runs test before typecheck; compat builds first |
 | DCO | `pnpm check:dco` | Every PR commit carries a matching Signed-off-by |
 | Build + unit tests | `pnpm test` | Strict TS across the workspace; all package suites |
-| White-box compat | `pnpm test:compat` | 345 checks: schemas, tool mapping, state machines, policy matrix, idempotency |
+| White-box compat | `pnpm test:compat` | 346 checks: schemas, tool mapping, state machines, policy matrix, idempotency |
 | Black-box compat | `pnpm osas:compat -- --target <url> --conformance-key <k>` | Registry-grade `gateOk` over HTTP |
 | Offline evals | `pnpm eval:policy` (+ `:after-sales`, `:controlled`) | Hard gates: 100% schema-valid, 100% policy-consistent, 0 overreach/duplicates/bypass |
 | Publish readiness | `pnpm check:publish` | The four public packages pack cleanly (dist, README, LICENSE, NOTICE; no `workspace:*` left) |

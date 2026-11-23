@@ -172,7 +172,13 @@ describe("chatwoot shadow worker", () => {
 });
 
 describe("draftFromModel", () => {
-  const scope = { tenantId: TENANT, caseId: "cw_conv_42", eventId: "e1", provider: "p", model: "m" };
+  const scope = {
+    tenantId: TENANT,
+    caseId: "cw_conv_42",
+    idempotencyKey: "idem_cw_e1",
+    provider: "p",
+    model: "m",
+  };
 
   it("takes only action, reason, params and amount from the model", () => {
     const d = draftFromModel(

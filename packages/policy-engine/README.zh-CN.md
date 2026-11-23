@@ -132,7 +132,7 @@ node examples/embed-policy-engine/dist/main.js
 7. `OVER_THRESHOLD` / `CURRENCY_MISMATCH`（对比 `rule.maxAmount`）→ require_approval；`refund` / `reshipment` / `credit_apply` 缺金额或规则无 `maxAmount` → `AMOUNT_REQUIRED` block
 8. `IDENTITY_REQUIRED` / `IDENTITY_UNVERIFIED` → block
 9. `REGION_BLOCKED` / `REGION_UNLISTED` → block / require_approval
-10. `INSUFFICIENT_EVIDENCE` / `EVIDENCE_STALE` → block / block
+10. `INSUFFICIENT_EVIDENCE` / `EVIDENCE_STALE` → block / block。证据必须匹配提案租户和案件（证据带 `caseId` 时）；提案带 `params.orderId` 或 `params.customerId` 时必须能对应；证据明确携带的 `data.currency` 或 `data.total.currency` 不得与动作金额冲突。Shopify 数字订单号的原始形式与 `ord_`、`shopify_order_`、`#` 前缀形式视为等价。
 11. 否则取命中规则的基准 `decision`
 
 引擎是**纯函数式的**：它不修改 proposal、不写审计事件、不调用适配器。副作用（状态迁移、审批、转人工、审计落盘）由你的嵌入层负责——如果你跑 OSAS 全栈，则由 OSAS API Server 负责。

@@ -150,7 +150,7 @@ OSAS_EXECUTION_MODE=shadow  # 推荐先用影子模式
 | 单元测试 | 536 | ✅ 全部通过 | `pnpm test` |
 | 集成测试 | 待合并 | 🔄 可选启用 | `SHOPIFY_TEST_MODE=1 pnpm test` |
 | 压力测试 | 5 | ✅ 通过 | `pnpm --filter @osas/tests-stress test` |
-| 兼容性测试 | 345 | ✅ 通过 | `pnpm --filter @osas/tests-compat test` |
+| 兼容性测试 | 346 | ✅ 通过 | `pnpm --filter @osas/tests-compat test` |
 
 ## 📈 性能基线
 

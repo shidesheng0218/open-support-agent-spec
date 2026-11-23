@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
-import type { ActionProposal } from "@osas/core";
+import type { ActionProposal, ProposalStatus } from "@osas/core";
+import type { SupportAdapter, ToolContext } from "@osas/adapter";
+import { MockSupportAdapter } from "@osas/mock-backend";
 import { buildApp } from "./app.js";
 
 /**
@@ -17,10 +19,28 @@ afterEach(async () => {
   apps = [];
 });
 
-async function start(): Promise<FastifyInstance> {
-  const app = await buildApp({ logger: false });
+async function start(adapter?: SupportAdapter): Promise<FastifyInstance> {
+  const app = await buildApp({ logger: false, ...(adapter ? { adapter } : {}) });
   apps.push(app);
   return app;
+}
+
+class DelayedMockAdapter extends MockSupportAdapter {
+  override async listProposals(
+    ctx: ToolContext,
+    q: { caseId?: string; status?: ProposalStatus },
+  ): Promise<ActionProposal[]> {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    return super.listProposals(ctx, q);
+  }
+
+  override async createActionProposal(
+    ctx: ToolContext,
+    input: Parameters<MockSupportAdapter["createActionProposal"]>[1],
+  ): Promise<ActionProposal> {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    return super.createActionProposal(ctx, input);
+  }
 }
 
 const BODY = {
@@ -70,6 +90,19 @@ describe("POST /v1/proposals idempotency", () => {
       payload: { ...BODY, amount: { currency: "USD", minorUnits: 4900 } },
     });
     expect(conflict.statusCode).toBe(409);
+  });
+
+  it("serializes same-key requests that interleave their lookup and insert", async () => {
+    const app = await start(new DelayedMockAdapter());
+    const [first, second] = await Promise.all([
+      app.inject({ method: "POST", url: "/v1/proposals", headers: AGENT, payload: BODY }),
+      app.inject({ method: "POST", url: "/v1/proposals", headers: AGENT, payload: BODY }),
+    ]);
+
+    expect([first.statusCode, second.statusCode].sort()).toEqual([200, 201]);
+    expect(new Set([first.json().id, second.json().id]).size).toBe(1);
+    const list = await app.inject({ method: "GET", url: "/v1/proposals", headers: AGENT });
+    expect(list.json().filter((proposal: ActionProposal) => proposal.idempotencyKey === BODY.idempotencyKey)).toHaveLength(1);
   });
 
   it("creates normally when the key is fresh", async () => {

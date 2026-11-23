@@ -6,7 +6,30 @@ export function createSeededAdapter(): SupportAdapter {
 }
 
 export function createEmptyAdapter(): SupportAdapter {
-  return new MockSupportAdapter();
+  const fixtures = createDemoFixtures();
+  return new MockSupportAdapter({
+    tenantId: fixtures.tenantId,
+    policy: fixtures.policy,
+    customers: [],
+    orders: [],
+    shipments: [],
+    shipmentIncidents: [],
+    refundTransactions: [],
+    itemClaims: [],
+    exchangeRequests: [],
+    subscriptions: [],
+    invoices: [],
+    creditBalances: [],
+    knowledgeArticles: [],
+    cases: [],
+    evidence: [],
+    proposals: [],
+    caseNotes: [],
+    escalations: [],
+    approvals: [],
+    handoffs: [],
+    auditEvents: [],
+  });
 }
 
 export function createSandboxAdapter(): SupportAdapter {

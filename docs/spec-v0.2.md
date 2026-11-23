@@ -373,9 +373,13 @@ The algorithm collects **all** applicable reasons; the final decision is the wor
 9. **`REGION_BLOCKED`** — `customer.region` ∈ rule `blockedRegions` → block + handoff
    (`region_blocked`). **`REGION_UNLISTED`** — rule has `allowedRegions` and region ∉
    list → `require_approval`.
-10. **`INSUFFICIENT_EVIDENCE`** — financial actionType with no `evidenceIds`, or any
-    referenced evidence id that was not loaded into `ctx.evidence` → block +
-    handoff (`insufficient_evidence`). **`EVIDENCE_STALE`** — any referenced evidence is
+10. **`INSUFFICIENT_EVIDENCE`** — financial actionType with no `evidenceIds`, any
+    referenced evidence id that was not loaded into `ctx.evidence`, or evidence that
+    does not bind to the proposal → block + handoff (`insufficient_evidence`). Evidence
+    MUST match the proposal tenant and case when `evidence.caseId` is present, bind its
+    `source.recordId` or `data` to `params.orderId` / `params.customerId` when supplied,
+    and MUST NOT carry a known conflicting `data.currency` or `data.total.currency`. For Shopify orders, raw numeric IDs and the `ord_`, `shopify_order_`, and `#` prefixed forms are equivalent.
+    **`EVIDENCE_STALE`** — any referenced evidence is
     expired (`expiresAt` < now) or older than `maxEvidenceAgeSeconds` (from
     `retrievedAt`) → block + handoff (`insufficient_evidence`). Stale evidence is not
     fresh enough to approve.

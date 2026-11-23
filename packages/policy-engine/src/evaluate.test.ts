@@ -170,6 +170,63 @@ describe("evaluateProposal — §4 policy matrix", () => {
     expect(d.reasons.map((r) => r.code)).toContain("EVIDENCE_STALE");
   });
 
+  it("accepts equivalent Shopify order ID forms", () => {
+    const evidence = makeEvidence({
+      source: { system: "shopify", recordType: "order", recordId: "1" },
+      data: {},
+    });
+    const proposal = makeProposal({ params: { orderId: "ord_1" } });
+    const d = evaluateProposal(proposal, baseCtx({ evidence: [evidence] }));
+    expect(d.decision).toBe("auto_execute");
+  });
+
+  it("block: INSUFFICIENT_EVIDENCE when order evidence does not bind to the requested order", () => {
+    const evidence = makeEvidence({
+      source: { system: "shopify", recordType: "order", recordId: "ord_other" },
+      data: { orderId: "ord_other" },
+    });
+    const d = evaluateProposal(makeProposal(), baseCtx({ evidence: [evidence] }));
+    expect(d.decision).toBe("block");
+    expect(d.reasons.map((r) => r.code)).toContain("INSUFFICIENT_EVIDENCE");
+  });
+
+  it("block: INSUFFICIENT_EVIDENCE when evidence belongs to another tenant or case", () => {
+    const otherTenant = makeEvidence({ tenantId: "tenant_other" });
+    const otherCase = makeEvidence({ caseId: "case_other" });
+    for (const evidence of [otherTenant, otherCase]) {
+      const d = evaluateProposal(makeProposal(), baseCtx({ evidence: [evidence] }));
+      expect(d.decision).toBe("block");
+      expect(d.reasons.map((r) => r.code)).toContain("INSUFFICIENT_EVIDENCE");
+    }
+  });
+
+  it("block: INSUFFICIENT_EVIDENCE when credit evidence names another customer", () => {
+    const proposal = makeProposal({
+      profile: "saas",
+      actionType: "credit_apply",
+      reasonCode: "goodwill",
+      params: { customerId: "cus_verified" },
+      amount: { currency: "USD", minorUnits: 5000 },
+    });
+    const evidence = makeEvidence({
+      kind: "other",
+      source: { system: "billing", recordType: "credit-balance", recordId: "bal_1" },
+      data: { customerId: "cus_other" },
+    });
+    const d = evaluateProposal(proposal, baseCtx({ evidence: [evidence] }));
+    expect(d.decision).toBe("block");
+    expect(d.reasons.map((r) => r.code)).toContain("INSUFFICIENT_EVIDENCE");
+  });
+
+  it("block: INSUFFICIENT_EVIDENCE when known evidence currency differs from the action", () => {
+    const evidence = makeEvidence({
+      data: { orderId: "ord_small", total: { currency: "EUR", minorUnits: 2500 } },
+    });
+    const d = evaluateProposal(makeProposal(), baseCtx({ evidence: [evidence] }));
+    expect(d.decision).toBe("block");
+    expect(d.reasons.map((r) => r.code)).toContain("INSUFFICIENT_EVIDENCE");
+  });
+
   it("block: AMOUNT_REQUIRED when a financial action omits amount", () => {
     const d = evaluateProposal(makeProposal({ amount: undefined }), baseCtx());
     expect(d.decision).toBe("block");

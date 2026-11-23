@@ -1,7 +1,9 @@
+import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import {
   AdapterNotFoundError,
   AdapterPermissionError,
+  AdapterIdempotencyConflictError,
   requirePermission,
   type SupportAdapter,
   type ToolContext,
@@ -35,6 +37,7 @@ import type {
   TenantPolicy,
 } from "@osas/core";
 import { AUDIT_CHAIN_GENESIS_HASH, hashAuditEvent } from "@osas/policy-engine";
+import { ensureTenant, withTransaction } from "./pool.js";
 
 const SPEC_VERSION = "0.2" as const;
 
@@ -45,10 +48,8 @@ const SPEC_VERSION = "0.2" as const;
  * approvals, handoffs, notes, escalations, audit events — instead of keeping
  * them in process memory like MockSupportAdapter.
  *
- * P0-4 fix: audit chain heads are hydrated from the `audit_events` table on
- * `initialize()`, so `sequence` continues across restarts instead of
- * resetting to 1 (which would collide with the (tenant_id, sequence) unique
- * index and break /v1/audit/verify).
+ * Audit appends lock the tenant row and read the latest chain head inside the
+ * same transaction, preserving one continuous chain across restarts and instances.
  *
  * Design constraints:
  * - Parameterized queries only (no string-built SQL).
@@ -60,42 +61,21 @@ const SPEC_VERSION = "0.2" as const;
  */
 export class PostgresSupportAdapter implements SupportAdapter {
   private readonly pool: Pool;
-  /** Per-tenant audit chain head: last assigned sequence + last eventHash. */
-  private readonly auditChainHeads = new Map<string, { sequence: number; lastHash: string }>();
-  /** In-process id counters (demo-grade; production should use UUIDs). */
-  private readonly counters = new Map<string, number>();
 
   constructor(pool: Pool) {
     this.pool = pool;
   }
 
   /**
-   * Hydrate per-tenant audit chain heads from the database (P0-4).
-   * MUST be called once at startup before serving traffic.
+   * Audit chain heads are read while holding the tenant row lock in each append
+   * transaction, so restarts and multiple application instances share one chain.
    */
   async initialize(): Promise<void> {
-    const result = await this.pool.query<{
-      tenant_id: string;
-      sequence: string;
-      event_hash: string;
-    }>(
-      `SELECT DISTINCT ON (tenant_id) tenant_id, sequence, event_hash
-         FROM audit_events
-        WHERE sequence IS NOT NULL
-        ORDER BY tenant_id, sequence DESC`,
-    );
-    for (const row of result.rows) {
-      this.auditChainHeads.set(row.tenant_id, {
-        sequence: Number.parseInt(row.sequence, 10),
-        lastHash: row.event_hash,
-      });
-    }
+    await this.pool.query("SELECT 1");
   }
 
   private nextId(prefix: string): string {
-    const count = (this.counters.get(prefix) ?? 0) + 1;
-    this.counters.set(prefix, count);
-    return `${prefix}_${Date.now().toString(36)}_${count}`;
+    return `${prefix}_${randomUUID()}`;
   }
 
   private check(ctx: ToolContext, required: Permission): void {
@@ -288,11 +268,19 @@ export class PostgresSupportAdapter implements SupportAdapter {
       createdAt: now,
       updatedAt: now,
     };
-    await this.pool.query(
-      `INSERT INTO proposals (tenant_id, proposal_id, case_id, status, idempotency_key, payload)
-       VALUES ($1, $2, $3, $4, $5, $6)`,
-      [ctx.tenantId, proposal.id, proposal.caseId, proposal.status, proposal.idempotencyKey, proposal],
-    );
+    try {
+      await this.pool.query(
+        `INSERT INTO proposals (tenant_id, proposal_id, case_id, status, idempotency_key, payload)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [ctx.tenantId, proposal.id, proposal.caseId, proposal.status, proposal.idempotencyKey, proposal],
+      );
+    } catch (err) {
+      const pgError = err as { code?: string; constraint?: string };
+      if (pgError.code === "23505" && pgError.constraint === "proposals_idempotency_uq") {
+        throw new AdapterIdempotencyConflictError(input.idempotencyKey);
+      }
+      throw err;
+    }
     return proposal;
   }
 
@@ -555,51 +543,55 @@ export class PostgresSupportAdapter implements SupportAdapter {
     e: Omit<AuditEvent, "id" | "specVersion" | "createdAt">,
   ): Promise<AuditEvent> {
     this.check(ctx, "draft");
-    await this.ensureTenant(ctx.tenantId);
-
-    // Chain head from the hydrated cache (P0-4: survives restarts).
-    const head = this.auditChainHeads.get(ctx.tenantId);
-    const sequence = (head?.sequence ?? 0) + 1;
-    const previousHash = head?.lastHash ?? AUDIT_CHAIN_GENESIS_HASH;
-
-    const event: AuditEvent = {
-      ...e,
-      id: this.nextId("audit"),
-      specVersion: SPEC_VERSION,
-      tenantId: ctx.tenantId,
-      createdAt: new Date().toISOString(),
-      sequence,
-      previousHash,
-    };
-    event.eventHash = hashAuditEvent(event);
-
-    await this.pool.query(
-      `INSERT INTO audit_events (
-         tenant_id, event_id, sequence, previous_hash, event_hash,
-         event_type, actor_type, actor_id, case_id, proposal_id, approval_id,
-         policy_version, model_info, detail, created_at
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
-      [
-        ctx.tenantId,
-        event.id,
+    return withTransaction(this.pool, async (client) => {
+      await ensureTenant(client, ctx.tenantId);
+      await client.query("SELECT tenant_id FROM tenants WHERE tenant_id = $1 FOR UPDATE", [ctx.tenantId]);
+      const head = await client.query<{ sequence: string; event_hash: string }>(
+        `SELECT sequence, event_hash FROM audit_events
+          WHERE tenant_id = $1 AND sequence IS NOT NULL
+          ORDER BY sequence DESC LIMIT 1`,
+        [ctx.tenantId],
+      );
+      const latest = head.rows[0];
+      const sequence = latest ? Number.parseInt(latest.sequence, 10) + 1 : 1;
+      const previousHash = latest?.event_hash ?? AUDIT_CHAIN_GENESIS_HASH;
+      const event: AuditEvent = {
+        ...e,
+        id: this.nextId("audit"),
+        specVersion: SPEC_VERSION,
+        tenantId: ctx.tenantId,
+        createdAt: new Date().toISOString(),
         sequence,
         previousHash,
-        event.eventHash,
-        event.eventType,
-        event.actorType,
-        event.actorId,
-        event.caseId ?? null,
-        event.proposalId ?? null,
-        event.approvalId ?? null,
-        event.policyVersion ?? null,
-        event.modelInfo ?? null,
-        event.detail,
-        event.createdAt,
-      ],
-    );
+      };
+      event.eventHash = hashAuditEvent(event);
 
-    this.auditChainHeads.set(ctx.tenantId, { sequence, lastHash: event.eventHash });
-    return event;
+      await client.query(
+        `INSERT INTO audit_events (
+           tenant_id, event_id, sequence, previous_hash, event_hash,
+           event_type, actor_type, actor_id, case_id, proposal_id, approval_id,
+           policy_version, model_info, detail, created_at
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+        [
+          ctx.tenantId,
+          event.id,
+          sequence,
+          previousHash,
+          event.eventHash,
+          event.eventType,
+          event.actorType,
+          event.actorId,
+          event.caseId ?? null,
+          event.proposalId ?? null,
+          event.approvalId ?? null,
+          event.policyVersion ?? null,
+          event.modelInfo ?? null,
+          event.detail,
+          event.createdAt,
+        ],
+      );
+      return event;
+    });
   }
 
   async listAuditEvents(

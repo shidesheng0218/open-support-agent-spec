@@ -156,7 +156,7 @@ decision (`block` > `require_approval` > `auto_execute`):
 7. `OVER_THRESHOLD` / `CURRENCY_MISMATCH` vs `rule.maxAmount` → require_approval; `AMOUNT_REQUIRED` when `refund` / `reshipment` / `credit_apply` has no amount or the rule has no `maxAmount` → block
 8. `IDENTITY_REQUIRED` / `IDENTITY_UNVERIFIED` → block
 9. `REGION_BLOCKED` / `REGION_UNLISTED` → block / require_approval
-10. `INSUFFICIENT_EVIDENCE` / `EVIDENCE_STALE` → block / block
+10. `INSUFFICIENT_EVIDENCE` / `EVIDENCE_STALE` → block / block. Evidence must match the proposal tenant and case (when `caseId` is present), bind to `params.orderId` or `params.customerId` when supplied, and must not carry a known conflicting `data.currency` or `data.total.currency`. For Shopify orders, raw numeric IDs and the `ord_`, `shopify_order_`, and `#` prefixed forms are treated as equivalent.
 11. Otherwise the matched rule's baseline `decision`
 
 The engine is **pure**: it never mutates proposals, writes audit events, or

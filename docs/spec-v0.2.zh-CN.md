@@ -363,9 +363,12 @@ transforms（被阻断的动作不会被部分执行）。
 9. **`REGION_BLOCKED`** —— `customer.region` ∈ 规则 `blockedRegions`
    → 阻断 + 人工接管（`region_blocked`）。**`REGION_UNLISTED`** —— 规则有
    `allowedRegions` 且 region ∉ 列表 → `require_approval`。
-10. **`INSUFFICIENT_EVIDENCE`** —— 金融类 actionType 无 `evidenceIds`，或任一
-    引用的证据 id 没有载入 `ctx.evidence` → 阻断 + 人工接管（`insufficient_evidence`）。
-    **`EVIDENCE_STALE`** —— 任一引用证据已过期（`expiresAt` < 当前时间）或自
+10. **`INSUFFICIENT_EVIDENCE`** —— 金融类 actionType 无 `evidenceIds`，任一
+    引用的证据 id 没有载入 `ctx.evidence`，或证据未绑定到提案 → 阻断 + 人工接管
+    （`insufficient_evidence`）。证据必须匹配提案租户和案件（证据带 `caseId` 时）；
+    提案带 `params.orderId` / `params.customerId` 时，证据的 `source.recordId` 或
+    `data` 必须能对应；证据明确携带的 `data.currency` 或 `data.total.currency`
+    不得与动作金额冲突。Shopify 数字订单号的原始形式与 `ord_`、`shopify_order_`、`#` 前缀形式视为等价。**`EVIDENCE_STALE`** —— 任一引用证据已过期（`expiresAt` < 当前时间）或自
     `retrievedAt` 起超过 `maxEvidenceAgeSeconds` → 阻断 + 人工接管
     （`insufficient_evidence`）。过期证据不足以进入审批。
 11. 否则采用命中规则的 `decision`（`auto_execute` 或 `require_approval`）。

@@ -5,6 +5,7 @@ import type { ActionProposal, Approval } from "@osas/core";
 import { computeActionDigest } from "@osas/policy-engine";
 import { buildApp } from "./app.js";
 import { createSandboxAdapter } from "./seed.js";
+import { captureCreditEvidence } from "./test-evidence.js";
 
 /**
  * RFC 0008 wiring: an approval carries actionDigest (SHA-256 over the approved
@@ -38,6 +39,7 @@ function tamperingAdapter(base: SupportAdapter, when: () => boolean): SupportAda
 }
 
 async function createApprovalBoundProposal(app: FastifyInstance, key: string) {
+  const evidence = await captureCreditEvidence(app);
   const created = await app.inject({
     method: "POST",
     url: "/v1/proposals",
@@ -51,7 +53,7 @@ async function createApprovalBoundProposal(app: FastifyInstance, key: string) {
       requestedPermission: "request-approval",
       requestedBy: { actorType: "model", actorId: "mock-local" },
       amount: { currency: "USD", minorUnits: 12000 },
-      evidenceIds: ["ev_ord_small"],
+      evidenceIds: [evidence.id],
       idempotencyKey: key,
     },
   });

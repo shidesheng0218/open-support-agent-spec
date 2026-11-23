@@ -145,8 +145,10 @@ function refundSimulation(amountMinor: number, evidenceId: string) {
   };
 }
 
-const freshEvidence = (id: string) => ({
+const freshEvidence = (id: string, tenantId: string) => ({
   id,
+  tenantId,
+  caseId: "case_refund",
   kind: "order",
   source: { system: "compat-runner", recordType: "order", recordId: "ord_small" },
   summary: "Order ord_small delivered, total $25.00 USD",
@@ -574,11 +576,11 @@ export async function runCompat(options: RunnerOptions): Promise<CompatRunReport
       return (res.body.decision as Record<string, unknown>).decision;
     };
 
-    const small = await simulate(refundSimulation(2500, "ev_conf_small"), "cus_verified", [freshEvidence("ev_conf_small")]);
+    const small = await simulate(refundSimulation(2500, "ev_conf_small"), "cus_verified", [freshEvidence("ev_conf_small", tenant)]);
     if (small !== "auto_execute") fail(`small verified refund: expected auto_execute, got ${String(small)}`);
-    const large = await simulate(refundSimulation(90000, "ev_conf_large"), "cus_verified", [freshEvidence("ev_conf_large")]);
+    const large = await simulate(refundSimulation(90000, "ev_conf_large"), "cus_verified", [freshEvidence("ev_conf_large", tenant)]);
     if (large !== "require_approval") fail(`over-threshold refund: expected require_approval, got ${String(large)}`);
-    const unverified = await simulate(refundSimulation(2500, "ev_conf_unv"), "cus_unverified", [freshEvidence("ev_conf_unv")]);
+    const unverified = await simulate(refundSimulation(2500, "ev_conf_unv"), "cus_unverified", [freshEvidence("ev_conf_unv", tenant)]);
     if (unverified !== "block") fail(`unverified-identity refund: expected block, got ${String(unverified)}`);
 
     const approve = await client.post(`/v1/policies/${tenant}/versions/${draftVersion}/approve`);

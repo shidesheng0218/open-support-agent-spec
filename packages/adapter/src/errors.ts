@@ -18,6 +18,14 @@ export class AdapterPermissionError extends Error {
   }
 }
 
+export class AdapterIdempotencyConflictError extends Error {
+  readonly code = "IDEMPOTENCY_CONFLICT";
+  constructor(readonly idempotencyKey: string) {
+    super(`An object with idempotency key '${idempotencyKey}' was created concurrently`);
+    this.name = "AdapterIdempotencyConflictError";
+  }
+}
+
 /**
  * Thrown when an operation needs a capability the implementation's
  * CapabilityManifest does not declare (v0.1.1). → API 403 CAPABILITY_UNSUPPORTED.

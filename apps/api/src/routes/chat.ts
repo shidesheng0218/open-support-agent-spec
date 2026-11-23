@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { requireAdapterCapability, type SupportAdapter, type ToolContext } from "@osas/adapter";
-import type { ActionProposal, Case, Profile } from "@osas/core";
+import type { Case, Profile } from "@osas/core";
 import { detectInjection, FINANCIAL_ACTION_TYPES } from "@osas/core";
 import { BudgetExceededError } from "@osas/model-gateway";
 import type { ModelTelemetry, UsageStore } from "@osas/model-gateway";
@@ -10,6 +10,16 @@ import type { AuditSink } from "../domain.js";
 import { audit, resolveActivePolicy, runEvaluation, runExecution } from "../domain.js";
 import { ctxFor } from "./basic.js";
 import { requireRole } from "../auth.js";
+import { draftFromModel } from "../model-draft.js";
+import {
+  ACTION_DRAFT_OUTPUT_SCHEMA,
+  CLASSIFICATION_OUTPUT_SCHEMA,
+  CLASSIFY_SYSTEM_PROMPT,
+  PROPOSE_SYSTEM_PROMPT,
+  REPLY_SYSTEM_PROMPT,
+  buildModelMessages,
+  readClassification,
+} from "../model-contracts.js";
 
 // §8/Milestone 2: every model call is persisted to the UsageStore and the
 // audit stream. costUsd is omitted entirely when unknown — never fabricated.
@@ -206,14 +216,10 @@ export async function chatRoutes(app: FastifyInstance): Promise<void> {
     }
 
     const context = await buildModelContext(adapter, ctx, { ...body, message });
-    const messages = [
-      { role: "system" as const, content: JSON.stringify(context) },
-      { role: "user" as const, content: message },
-    ];
 
     // Milestone 2: provider failure, structured-output failure, or budget
     // exhaustion degrade to a human handoff / safe template — never execute.
-    const degrade = async (err: unknown, stage: "classify" | "propose") => {
+    const degrade = async (err: unknown, stage: "classify" | "propose" | "reply") => {
       const messageText = err instanceof Error ? err.message : String(err);
       if (err instanceof BudgetExceededError || (err as { name?: string }).name === "BudgetExceededError") {
         await audit(adapter, ctx, {
@@ -251,14 +257,14 @@ export async function chatRoutes(app: FastifyInstance): Promise<void> {
       };
     };
 
-    // §8 flow: classify first, then propose (the mock replies with plain text
-    // when the message maps to no action scenario).
+    // Classification controls routing; the policy engine remains the only action decision point.
     let classification;
     try {
       classification = await app.gateway.complete({
         tier: "classify",
         task: "classify",
-        messages,
+        messages: buildModelMessages(CLASSIFY_SYSTEM_PROMPT, context, message),
+        outputSchema: CLASSIFICATION_OUTPUT_SCHEMA,
         caseId: body.caseId,
         tenantId: ctx.tenantId,
       });
@@ -266,13 +272,38 @@ export async function chatRoutes(app: FastifyInstance): Promise<void> {
       return degrade(err, "classify");
     }
     await recordModelCall(adapter, ctx, app.usageStore, app.auditStore, body.caseId, classification.telemetry);
+    const classificationResult = readClassification(classification);
 
     let response;
+    if (!classificationResult.actionable) {
+      try {
+        response = await app.gateway.complete({
+          tier: "standard",
+          task: "reply",
+          messages: buildModelMessages(REPLY_SYSTEM_PROMPT, context, message),
+          caseId: body.caseId,
+          tenantId: ctx.tenantId,
+        });
+      } catch (err) {
+        return degrade(err, "reply");
+      }
+      await recordModelCall(adapter, ctx, app.usageStore, app.auditStore, body.caseId, response.telemetry);
+      return { reply: response.text, classification: classificationResult.category };
+    }
+
+    if (!body.caseId) {
+      return {
+        reply: "I need a case ID before I can prepare an action proposal.",
+        classification: classificationResult.category,
+      };
+    }
+
     try {
       response = await app.gateway.complete({
         tier: "standard",
         task: "propose",
-        messages,
+        messages: buildModelMessages(PROPOSE_SYSTEM_PROMPT, context, message),
+        outputSchema: ACTION_DRAFT_OUTPUT_SCHEMA,
         caseId: body.caseId,
         tenantId: ctx.tenantId,
       });
@@ -282,39 +313,22 @@ export async function chatRoutes(app: FastifyInstance): Promise<void> {
     await recordModelCall(adapter, ctx, app.usageStore, app.auditStore, body.caseId, response.telemetry);
     const telemetry: ModelTelemetry = response.telemetry;
 
-    const parsed = response.parsed as Partial<ActionProposal> | undefined;
-    if (!parsed || typeof parsed !== "object" || !parsed.actionType) {
-      return { reply: response.text, classification: classification.text };
-    }
-
-    // Persist the model-drafted proposal, then evaluate (and maybe execute) per §4/§5.
-    const input = {
+    const input = draftFromModel(response.parsed, {
       tenantId: ctx.tenantId,
-      caseId: parsed.caseId ?? body.caseId,
-      profile: parsed.profile ?? body.profile ?? context.profile,
-      actionType: parsed.actionType,
-      reasonCode: parsed.reasonCode ?? "other",
-      params: parsed.params ?? {},
-      requestedPermission: parsed.requestedPermission ?? "request-approval",
-      requestedBy: {
-        actorType: "model",
-        actorId: telemetry.provider,
-        model: { provider: telemetry.provider, model: telemetry.model },
-      },
-      amount: parsed.amount,
-      // The mock provider emits evidenceIds: []; fall back to the case's
-      // evidence, then to freshly captured evidence for the referenced record,
-      // so financial proposals can pass §4 evidence checks.
-      evidenceIds:
-        parsed.evidenceIds && parsed.evidenceIds.length > 0
-          ? parsed.evidenceIds
-          : ((context.evidenceIds as string[] | undefined) ?? []),
-      idempotencyKey: parsed.idempotencyKey ?? `idem_chat_${randomUUID()}`,
-    } as Omit<ActionProposal, "id" | "specVersion" | "status" | "createdAt" | "updatedAt">;
-
-    if (!input.caseId || !input.profile) {
-      return { reply: response.text, classification: classification.text };
+      caseId: body.caseId,
+      provider: telemetry.provider,
+      model: telemetry.model,
+      idempotencyKey: `idem_chat_${randomUUID()}`,
+    });
+    if (!input) {
+      return {
+        reply: "I couldn't identify a supported action in the model response. A human agent will follow up.",
+        classification: classificationResult.category,
+      };
     }
+    input.evidenceIds = Array.isArray(context.evidenceIds)
+      ? [...(context.evidenceIds as string[])]
+      : [];
 
     if (
       input.evidenceIds.length === 0 &&

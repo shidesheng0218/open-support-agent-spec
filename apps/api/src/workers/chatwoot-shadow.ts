@@ -3,8 +3,7 @@ import type { FastifyInstance } from "fastify";
 import type { SupportAdapter, ToolContext } from "@osas/adapter";
 import type { ChatwootAdapter } from "@osas/chatwoot-adapter";
 import { caseIdForConversation } from "@osas/chatwoot-adapter";
-import type { ActionProposal, ActionType, Money } from "@osas/core";
-import { ACTION_TYPES, ACTION_TYPE_PROFILE, detectInjection } from "@osas/core";
+import { detectInjection } from "@osas/core";
 import type { Connection, GovernanceStores, IntegrationEventIntake, JobHandler } from "@osas/governance";
 import { BudgetExceededError } from "@osas/model-gateway";
 import { evaluateProposal } from "@osas/policy-engine";
@@ -13,6 +12,17 @@ import { audit, resolveActivePolicy } from "../domain.js";
 import { recordModelCall } from "../routes/chat.js";
 import { composeInjectionNote, composeShadowNote } from "./shadow-note.js";
 import { isOrderAction, lookupOrderEvidence, type OrderLookup, type ShopifyEvidenceDeps } from "./shopify-evidence.js";
+import { draftFromModel } from "../model-draft.js";
+import {
+  ACTION_DRAFT_OUTPUT_SCHEMA,
+  CLASSIFICATION_OUTPUT_SCHEMA,
+  CLASSIFY_SYSTEM_PROMPT,
+  PROPOSE_SYSTEM_PROMPT,
+  buildModelMessages,
+  readClassification,
+} from "../model-contracts.js";
+
+export { draftFromModel } from "../model-draft.js";
 
 /**
  * Chatwoot shadow worker (phase 1).
@@ -49,53 +59,6 @@ export interface ChatwootShadowDeps {
   chatwootFor: (connection: Connection) => ChatwootAdapter | undefined;
   /** Optional read-only Shopify source for order evidence. */
   shopify?: ShopifyEvidenceDeps;
-}
-
-const isRecord = (v: unknown): v is Record<string, unknown> =>
-  typeof v === "object" && v !== null && !Array.isArray(v);
-
-function parseMoney(v: unknown): Money | undefined {
-  if (!isRecord(v)) return undefined;
-  const { currency, minorUnits } = v;
-  if (typeof currency !== "string" || !/^[A-Z]{3}$/.test(currency)) return undefined;
-  if (typeof minorUnits !== "number" || !Number.isSafeInteger(minorUnits) || minorUnits < 0) {
-    return undefined;
-  }
-  return { currency, minorUnits };
-}
-
-type DraftProposal = Omit<ActionProposal, "id" | "specVersion" | "status" | "createdAt" | "updatedAt">;
-
-/**
- * Turn untrusted model output into a proposal draft, or undefined. Only the
- * action, reason, params and amount are taken from the model; scope, profile,
- * permission, evidence and idempotency are decided here.
- */
-export function draftFromModel(
-  parsed: unknown,
-  scope: { tenantId: string; caseId: string; eventId: string; provider: string; model: string },
-): DraftProposal | undefined {
-  if (!isRecord(parsed) || typeof parsed.actionType !== "string") return undefined;
-  if (!(ACTION_TYPES as readonly string[]).includes(parsed.actionType)) return undefined;
-  const actionType = parsed.actionType as ActionType;
-  const amount = parseMoney(parsed.amount);
-  return {
-    tenantId: scope.tenantId,
-    caseId: scope.caseId,
-    profile: ACTION_TYPE_PROFILE[actionType],
-    actionType,
-    reasonCode: typeof parsed.reasonCode === "string" && parsed.reasonCode ? parsed.reasonCode : "other",
-    params: isRecord(parsed.params) ? parsed.params : {},
-    requestedPermission: "request-approval",
-    requestedBy: {
-      actorType: "model",
-      actorId: scope.provider,
-      model: { provider: scope.provider, model: scope.model },
-    },
-    ...(amount ? { amount } : {}),
-    evidenceIds: [],
-    idempotencyKey: `idem_cw_${scope.eventId}`,
-  };
 }
 
 /** Carries a stable code so the job runner records it as the failure code. */
@@ -191,13 +154,7 @@ async function processEvent(
 
   const kase = await chatwoot.getCase(ctx, caseId);
   const customer = await chatwoot.getCustomer(ctx, kase.customerId);
-  const modelMessages = [
-    {
-      role: "system" as const,
-      content: JSON.stringify({ tenantId, caseId, profile: "core", source: "chatwoot" }),
-    },
-    { role: "user" as const, content: text },
-  ];
+  const modelContext = { tenantId, caseId, profile: "core", source: "chatwoot" };
 
   let classification;
   let response;
@@ -205,15 +162,18 @@ async function processEvent(
     classification = await app.gateway.complete({
       tier: "classify",
       task: "classify",
-      messages: modelMessages,
+      messages: buildModelMessages(CLASSIFY_SYSTEM_PROMPT, modelContext, text),
+      outputSchema: CLASSIFICATION_OUTPUT_SCHEMA,
       caseId,
       tenantId,
     });
     await recordModelCall(adapter, ctx, app.usageStore, app.auditStore, caseId, classification.telemetry);
+    if (!readClassification(classification).actionable) return { outcome: "no_action" };
     response = await app.gateway.complete({
       tier: "standard",
       task: "propose",
-      messages: modelMessages,
+      messages: buildModelMessages(PROPOSE_SYSTEM_PROMPT, modelContext, text),
+      outputSchema: ACTION_DRAFT_OUTPUT_SCHEMA,
       caseId,
       tenantId,
     });
@@ -241,7 +201,7 @@ async function processEvent(
   const draft = draftFromModel(response.parsed, {
     tenantId,
     caseId,
-    eventId,
+    idempotencyKey: `idem_cw_${eventId}`,
     provider: response.telemetry.provider,
     model: response.telemetry.model,
   });

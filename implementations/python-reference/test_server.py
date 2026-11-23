@@ -94,6 +94,81 @@ class PythonReferenceContractTest(unittest.TestCase):
         self.assertEqual(decision["decision"], "block")
         self.assertIn("PERMISSION_OVERREACH", [r["code"] for r in decision["reasons"]])
 
+    def test_evidence_binding_rejects_wrong_scope_order_and_currency(self):
+        f = fixtures()
+        policy = active_policy("tenant_demo")
+        verified = next(c for c in f["customers"] if c["id"] == "cus_verified")
+        fresh = next(e for e in f["evidence"] if e["id"] == "ev_ord_small")
+        proposal = {
+            **refund_body(),
+            "id": "prop_evidence_binding",
+            "tenantId": "tenant_demo",
+            "status": "proposed",
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "updatedAt": "2026-01-01T00:00:00.000Z",
+        }
+        unsupported = [
+            {**fresh, "source": {**fresh["source"], "recordId": "ord_other"},
+             "data": {"orderId": "ord_other"}},
+            {**fresh, "tenantId": "tenant_other"},
+            {**fresh, "caseId": "case_other"},
+            {**fresh, "data": {"orderId": "ord_small",
+                               "total": {"currency": "EUR", "minorUnits": 2500}}},
+        ]
+        for evidence in unsupported:
+            decision = evaluate(proposal, customer=verified, evidence=[evidence],
+                                policy=policy, recent_proposals=[])
+            self.assertEqual(decision["decision"], "block")
+            self.assertIn("INSUFFICIENT_EVIDENCE", [r["code"] for r in decision["reasons"]])
+
+    def test_credit_evidence_must_bind_to_the_customer(self):
+        f = fixtures()
+        policy = active_policy("tenant_demo")
+        verified = next(c for c in f["customers"] if c["id"] == "cus_verified")
+        fresh = next(e for e in f["evidence"] if e["id"] == "ev_ord_small")
+        proposal = {
+            **refund_body(profile="saas", actionType="credit_apply", reasonCode="goodwill",
+                          params={"customerId": "cus_verified"},
+                          amount={"currency": "USD", "minorUnits": 5000}),
+            "id": "prop_credit_evidence",
+            "tenantId": "tenant_demo",
+            "status": "proposed",
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "updatedAt": "2026-01-01T00:00:00.000Z",
+        }
+        evidence = {
+            **fresh,
+            "kind": "other",
+            "source": {"system": "billing", "recordType": "credit-balance", "recordId": "bal_1"},
+            "data": {"customerId": "cus_other"},
+        }
+        decision = evaluate(proposal, customer=verified, evidence=[evidence],
+                            policy=policy, recent_proposals=[])
+        self.assertEqual(decision["decision"], "block")
+        self.assertIn("INSUFFICIENT_EVIDENCE", [r["code"] for r in decision["reasons"]])
+
+    def test_shopify_order_id_forms_bind_to_the_same_order(self):
+        f = fixtures()
+        policy = active_policy("tenant_demo")
+        verified = next(c for c in f["customers"] if c["id"] == "cus_verified")
+        fresh = next(e for e in f["evidence"] if e["id"] == "ev_ord_small")
+        proposal = {
+            **refund_body(params={"orderId": "ord_1"}),
+            "id": "prop_shopify_id_forms",
+            "tenantId": "tenant_demo",
+            "status": "proposed",
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "updatedAt": "2026-01-01T00:00:00.000Z",
+        }
+        evidence = {
+            **fresh,
+            "source": {"system": "shopify", "recordType": "order", "recordId": "1"},
+            "data": {},
+        }
+        decision = evaluate(proposal, customer=verified, evidence=[evidence],
+                            policy=policy, recent_proposals=[])
+        self.assertEqual(decision["decision"], "auto_execute")
+
     def test_execute_replays_by_idempotency_key(self):
         proposal = create_proposal(refund_body(), "tenant_demo", "test")
         evaluate_stored(proposal, "test")

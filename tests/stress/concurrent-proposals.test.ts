@@ -1,321 +1,112 @@
-/**
- * Concurrent Proposal Handling Tests
- * 
- * Tests system behavior under concurrent load:
- * - Multiple simultaneous proposals
- * - Idempotency key collision handling
- * - Database connection pool management
- * - Policy evaluation under load
- */
+import { randomUUID } from "node:crypto";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import pLimit from "p-limit";
+import { buildApp } from "@osas/api/app";
 
-import { describe, it, expect, beforeEach } from 'vitest';
-import { buildApp } from '../src/app.js';
-import type { FastifyInstance } from 'fastify';
-import pLimit from 'p-limit';
+type App = Awaited<ReturnType<typeof buildApp>>;
+let app: App;
 
-describe('Concurrent Proposal Handling', () => {
-  let app: FastifyInstance;
-
-  beforeEach(async () => {
-    app = await buildApp({
-      auth: { mode: 'demo' },
-      storage: { type: 'memory' },
-      llm: { provider: 'mock' },
-      execution: { mode: 'shadow' },
-    });
-    await app.ready();
+beforeEach(async () => {
+  app = await buildApp({
+    logger: false,
+    env: { OSAS_EXECUTION_MODE: "shadow", SEED_DEMO: "true" },
   });
-
-  it('handles 50 simultaneous proposals', async () => {
-    const limit = pLimit(50);
-    const tenantId = 'stress-test-tenant';
-    
-    const tasks = Array.from({ length: 50 }, (_, i) =>
-      limit(async () => {
-        const response = await app.inject({
-          method: 'POST',
-          url: '/v1/proposals',
-          headers: {
-            'x-osas-tenant': tenantId,
-            'x-osas-role': 'agent',
-            'x-osas-actor': `agent-${i}`,
-          },
-          payload: {
-            caseId: `case-${i}`,
-            actionType: 'issue_refund',
-            parameters: {
-              orderId: `order-${i}`,
-              amount: { value: 10 + i, currency: 'USD' },
-              reason: 'customer_request',
-            },
-            evidence: {
-              orderHistory: [`Order ${i} exists`],
-              identityVerification: { status: 'verified', method: 'email' },
-            },
-          },
-        });
-
-        return {
-          statusCode: response.statusCode,
-          body: response.json(),
-        };
-      })
-    );
-
-    const results = await Promise.all(tasks);
-    const succeeded = results.filter(r => r.statusCode === 201);
-    const failed = results.filter(r => r.statusCode !== 201);
-
-    // Allow up to 5 failures (10%) due to resource contention
-    expect(succeeded.length).toBeGreaterThanOrEqual(45);
-    expect(failed.length).toBeLessThanOrEqual(5);
-
-    // All successful proposals should have unique IDs
-    const proposalIds = succeeded.map(r => r.body.proposalId);
-    const uniqueIds = new Set(proposalIds);
-    expect(uniqueIds.size).toBe(succeeded.length);
-  }, { timeout: 30000 });
-
-  it('prevents duplicate execution via idempotency key', async () => {
-    const tenantId = 'idempotency-test';
-    const idempotencyKey = crypto.randomUUID();
-
-    const payload = {
-      caseId: 'case-123',
-      actionType: 'issue_refund',
-      parameters: {
-        orderId: 'order-456',
-        amount: { value: 50, currency: 'USD' },
-        reason: 'customer_request',
-      },
-      evidence: {
-        orderHistory: ['Order exists'],
-        identityVerification: { status: 'verified', method: 'email' },
-      },
-    };
-
-    // Make two identical requests simultaneously
-    const [r1, r2] = await Promise.all([
-      app.inject({
-        method: 'POST',
-        url: '/v1/proposals',
-        headers: {
-          'x-osas-tenant': tenantId,
-          'x-osas-role': 'agent',
-          'x-osas-actor': 'agent-1',
-          'idempotency-key': idempotencyKey,
-        },
-        payload,
-      }),
-      app.inject({
-        method: 'POST',
-        url: '/v1/proposals',
-        headers: {
-          'x-osas-tenant': tenantId,
-          'x-osas-role': 'agent',
-          'x-osas-actor': 'agent-1',
-          'idempotency-key': idempotencyKey,
-        },
-        payload,
-      }),
-    ]);
-
-    // Both should succeed
-    expect(r1.statusCode).toBe(201);
-    expect(r2.statusCode).toBe(201);
-
-    // Both should return the same proposal ID
-    const body1 = r1.json();
-    const body2 = r2.json();
-    expect(body1.proposalId).toBe(body2.proposalId);
-  });
-
-  it('handles burst traffic followed by idle period', async () => {
-    const tenantId = 'burst-test';
-
-    // Burst: 100 proposals in <1 second
-    const burst1Start = Date.now();
-    const burst1 = await Promise.all(
-      Array.from({ length: 100 }, (_, i) =>
-        app.inject({
-          method: 'POST',
-          url: '/v1/proposals',
-          headers: {
-            'x-osas-tenant': tenantId,
-            'x-osas-role': 'agent',
-            'x-osas-actor': `agent-${i}`,
-          },
-          payload: {
-            caseId: `case-burst1-${i}`,
-            actionType: 'issue_refund',
-            parameters: {
-              orderId: `order-${i}`,
-              amount: { value: 10, currency: 'USD' },
-              reason: 'customer_request',
-            },
-            evidence: {
-              orderHistory: ['Order exists'],
-              identityVerification: { status: 'verified', method: 'email' },
-            },
-          },
-        })
-      )
-    );
-    const burst1Duration = Date.now() - burst1Start;
-
-    // Idle: wait 2 seconds
-    await new Promise(resolve => setTimeout(resolve, 2000));
-
-    // Burst 2: another 100 proposals
-    const burst2Start = Date.now();
-    const burst2 = await Promise.all(
-      Array.from({ length: 100 }, (_, i) =>
-        app.inject({
-          method: 'POST',
-          url: '/v1/proposals',
-          headers: {
-            'x-osas-tenant': tenantId,
-            'x-osas-role': 'agent',
-            'x-osas-actor': `agent-${i}`,
-          },
-          payload: {
-            caseId: `case-burst2-${i}`,
-            actionType: 'issue_refund',
-            parameters: {
-              orderId: `order-${i}`,
-              amount: { value: 10, currency: 'USD' },
-              reason: 'customer_request',
-            },
-            evidence: {
-              orderHistory: ['Order exists'],
-              identityVerification: { status: 'verified', method: 'email' },
-            },
-          },
-        })
-      )
-    );
-    const burst2Duration = Date.now() - burst2Start;
-
-    // Both bursts should succeed mostly
-    const burst1Success = burst1.filter(r => r.statusCode === 201).length;
-    const burst2Success = burst2.filter(r => r.statusCode === 201).length;
-
-    expect(burst1Success).toBeGreaterThanOrEqual(90);
-    expect(burst2Success).toBeGreaterThanOrEqual(90);
-
-    // Performance should not degrade significantly
-    expect(burst2Duration).toBeLessThanOrEqual(burst1Duration * 1.5);
-  }, { timeout: 60000 });
-
-  it('maintains policy evaluation latency under load', async () => {
-    const tenantId = 'latency-test';
-    const limit = pLimit(20);
-    const latencies: number[] = [];
-
-    const tasks = Array.from({ length: 100 }, (_, i) =>
-      limit(async () => {
-        const start = Date.now();
-        
-        const response = await app.inject({
-          method: 'POST',
-          url: '/v1/proposals',
-          headers: {
-            'x-osas-tenant': tenantId,
-            'x-osas-role': 'agent',
-            'x-osas-actor': `agent-${i}`,
-          },
-          payload: {
-            caseId: `case-${i}`,
-            actionType: 'issue_refund',
-            parameters: {
-              orderId: `order-${i}`,
-              amount: { value: 10, currency: 'USD' },
-              reason: 'customer_request',
-            },
-            evidence: {
-              orderHistory: ['Order exists'],
-              identityVerification: { status: 'verified', method: 'email' },
-            },
-          },
-        });
-
-        const latency = Date.now() - start;
-        latencies.push(latency);
-
-        return response.statusCode;
-      })
-    );
-
-    await Promise.all(tasks);
-
-    // Calculate P50, P95, P99
-    latencies.sort((a, b) => a - b);
-    const p50 = latencies[Math.floor(latencies.length * 0.5)];
-    const p95 = latencies[Math.floor(latencies.length * 0.95)];
-    const p99 = latencies[Math.floor(latencies.length * 0.99)];
-
-    // P50 should be fast
-    expect(p50).toBeLessThan(100);
-    
-    // P95 should be acceptable
-    expect(p95).toBeLessThan(500);
-    
-    // P99 may have some outliers but should still be reasonable
-    expect(p99).toBeLessThan(2000);
-
-    console.log(`Latency percentiles: P50=${p50}ms P95=${p95}ms P99=${p99}ms`);
-  }, { timeout: 60000 });
+  await app.ready();
 });
 
-describe('Database Connection Pool Behavior', () => {
-  // Note: These tests use in-memory storage but simulate connection behavior
+afterEach(async () => {
+  await app.close();
+});
 
-  it('handles connection pool exhaustion gracefully', async () => {
-    const app = await buildApp({
-      auth: { mode: 'demo' },
-      storage: { type: 'memory' },
-      llm: { provider: 'mock' },
-      execution: { mode: 'shadow' },
-    });
-    await app.ready();
+function headers(actorId = "stress-agent") {
+  return {
+    "x-osas-role": "support_agent",
+    "x-osas-actor-id": actorId,
+    "x-tenant-id": "tenant_demo",
+  };
+}
 
-    const tenantId = 'pool-test';
-    
-    // Simulate many slow queries
-    const limit = pLimit(100); // More than typical pool size
-    const tasks = Array.from({ length: 100 }, (_, i) =>
-      limit(async () => {
-        const response = await app.inject({
-          method: 'POST',
-          url: '/v1/proposals',
-          headers: {
-            'x-osas-tenant': tenantId,
-            'x-osas-role': 'agent',
-            'x-osas-actor': `agent-${i}`,
-          },
-          payload: {
-            caseId: `case-${i}`,
-            actionType: 'issue_refund',
-            parameters: {
-              orderId: `order-${i}`,
-              amount: { value: 10, currency: 'USD' },
-              reason: 'customer_request',
-            },
-            evidence: {
-              orderHistory: ['Order exists'],
-              identityVerification: { status: 'verified', method: 'email' },
-            },
-          },
-        });
+function proposalBody(sequence: number, idempotencyKey = `stress_${randomUUID()}`) {
+  return {
+    caseId: "case_refund",
+    profile: "ecommerce",
+    actionType: "refund",
+    reasonCode: "damaged",
+    params: { orderId: "ord_small", sequence },
+    requestedPermission: "request-approval",
+    requestedBy: { actorType: "human", actorId: "stress-agent" },
+    amount: { currency: "USD", minorUnits: 2500 },
+    evidenceIds: ["ev_ord_small"],
+    idempotencyKey,
+  };
+}
 
-        return response.statusCode;
-      })
+async function create(body: Record<string, unknown>, actorId?: string) {
+  return app.inject({
+    method: "POST",
+    url: "/v1/proposals",
+    headers: headers(actorId),
+    payload: body,
+  });
+}
+
+describe("concurrent proposal handling", () => {
+  it("creates all 50 distinct proposals without accepting partial failure", async () => {
+    const limit = pLimit(50);
+    const responses = await Promise.all(
+      Array.from({ length: 50 }, (_, i) => limit(() => create(proposalBody(i), `agent-${i}`))),
     );
 
-    const results = await Promise.all(tasks);
-    
-    // Should not crash; may queue some requests
-    const succeeded = results.filter(code => code === 201).length;
-    expect(succeeded).toBeGreaterThan(0);
-  }, { timeout: 60000 });
+    expect(responses.map((res) => res.statusCode)).toEqual(Array(50).fill(201));
+    const ids = responses.map((res) => res.json().id as string);
+    expect(new Set(ids).size).toBe(50);
+  }, { timeout: 30_000 });
+
+  it("creates exactly one proposal for concurrent requests with the same idempotency key", async () => {
+    const body = proposalBody(1, `stress_replay_${randomUUID()}`);
+    const [first, second] = await Promise.all([create(body), create(body)]);
+
+    expect([first.statusCode, second.statusCode].sort()).toEqual([200, 201]);
+    const payloads = [first.json(), second.json()];
+    expect(new Set(payloads.map((payload) => payload.id)).size).toBe(1);
+    expect(payloads.filter((payload) => payload.replayed === true)).toHaveLength(1);
+    const proposals = (await app.inject({ method: "GET", url: "/v1/proposals" })).json() as Array<{
+      idempotencyKey: string;
+    }>;
+    expect(proposals.filter((proposal) => proposal.idempotencyKey === body.idempotencyKey)).toHaveLength(1);
+  });
+
+  it("handles two bursts of 100 distinct proposals", async () => {
+    const first = await Promise.all(
+      Array.from({ length: 100 }, (_, i) => create(proposalBody(i))),
+    );
+    const second = await Promise.all(
+      Array.from({ length: 100 }, (_, i) => create(proposalBody(i + 100))),
+    );
+
+    expect(first.every((res) => res.statusCode === 201)).toBe(true);
+    expect(second.every((res) => res.statusCode === 201)).toBe(true);
+  }, { timeout: 60_000 });
+
+  it("keeps proposal creation latency bounded under concurrent load", async () => {
+    const limit = pLimit(20);
+    const latencies: number[] = [];
+    const responses = await Promise.all(
+      Array.from({ length: 100 }, (_, i) => limit(async () => {
+        const started = Date.now();
+        const response = await create(proposalBody(i));
+        latencies.push(Date.now() - started);
+        return response;
+      })),
+    );
+
+    expect(responses.every((res) => res.statusCode === 201)).toBe(true);
+    latencies.sort((a, b) => a - b);
+    const p50 = latencies[Math.floor(latencies.length * 0.5)]!;
+    const p95 = latencies[Math.floor(latencies.length * 0.95)]!;
+    const p99 = latencies[Math.floor(latencies.length * 0.99)]!;
+    expect(p50).toBeLessThan(100);
+    expect(p95).toBeLessThan(500);
+    expect(p99).toBeLessThan(2_000);
+  }, { timeout: 60_000 });
 });

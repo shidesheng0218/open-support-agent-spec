@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import type { ActionProposal, Approval, TenantPolicy } from "@osas/core";
 import { buildApp } from "./app.js";
+import { captureCreditEvidence } from "./test-evidence.js";
 
 /**
  * Approval fail-safe lifecycle wiring: a policy with
@@ -75,6 +76,7 @@ describe("approval fail-safe expiry (wired)", () => {
   it("stamps expiresAt, reports effective expired status, and refuses late decisions", async () => {
     const app = await start();
     await activateZeroTimeoutPolicy(app);
+    const evidence = await captureCreditEvidence(app);
 
     const created = await app.inject({
       method: "POST",
@@ -89,7 +91,7 @@ describe("approval fail-safe expiry (wired)", () => {
         requestedPermission: "request-approval",
         requestedBy: { actorType: "model", actorId: "mock-local" },
         amount: { currency: "USD", minorUnits: 12000 },
-        evidenceIds: ["ev_ord_small"],
+        evidenceIds: [evidence.id],
         idempotencyKey: `idem_expiry_${Math.random().toString(36).slice(2)}`,
       },
     });
@@ -157,7 +159,7 @@ describe("approval fail-safe expiry (wired)", () => {
         requestedPermission: "request-approval",
         requestedBy: { actorType: "model", actorId: "mock-local" },
         amount: { currency: "USD", minorUnits: 12000 },
-        evidenceIds: ["ev_ord_small"],
+        evidenceIds: [evidence.id],
         idempotencyKey: `idem_expiry_retry_${Math.random().toString(36).slice(2)}`,
       },
     });

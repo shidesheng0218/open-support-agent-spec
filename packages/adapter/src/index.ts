@@ -9,6 +9,7 @@ export {
   AdapterNotFoundError,
   AdapterPermissionError,
   AdapterCapabilityError,
+  AdapterIdempotencyConflictError,
 } from "./errors.js";
 export {
   PERMISSION_LADDER,

@@ -77,8 +77,7 @@ upstream fixes become available, we will update dependencies immediately. For
 issues without upstream fixes, we evaluate alternatives including forking or
 replacing the affected dependency.
 
-See [docs/security-audit.md](docs/security-audit.md) for detailed analysis and
-tracking status (TODO: create this document).
+See [docs/production-hardening.md](docs/production-hardening.md) for deployment controls and verification requirements. The vulnerability table above is a historical snapshot, not a current dependency audit; run `pnpm audit` before deployment.
 
 If you are building an independent implementation, treat the items above as
 minimum baselines, and see the normative security requirements in

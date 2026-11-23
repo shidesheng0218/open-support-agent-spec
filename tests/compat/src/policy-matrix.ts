@@ -51,12 +51,20 @@ export function registerPolicyMatrix(collector: ReportCollector): void {
 
     test("over-threshold refund -> require_approval (OVER_THRESHOLD)", () =>
       runCase(collector, SUITE, "over-threshold $900 refund -> require_approval", () => {
+        const evidence = {
+          ...freshEvidence(demo),
+          id: "ev_ord_large",
+          source: { ...(freshEvidence(demo).source as Any), recordId: "ord_large" },
+          data: { orderId: "ord_large", status: "delivered", total: { currency: "USD", minorUnits: 90000 } },
+        };
         const d = evaluate(
           demo,
           baseRefund(demo, {
             params: { orderId: "ord_large" },
             amount: { currency: "USD", minorUnits: 90000 },
+            evidenceIds: ["ev_ord_large"],
           }),
+          { evidence: [evidence] },
         );
         expect(d.decision).toBe("require_approval");
         expect(reasonCodes(d)).toContain("OVER_THRESHOLD");
@@ -134,12 +142,29 @@ export function registerPolicyMatrix(collector: ReportCollector): void {
 
     test("currency mismatch vs rule maxAmount -> require_approval (CURRENCY_MISMATCH)", () =>
       runCase(collector, SUITE, "currency mismatch -> require_approval", () => {
+        const evidence = {
+          ...freshEvidence(demo),
+          data: { orderId: "ord_small", status: "delivered", total: { currency: "EUR", minorUnits: 2500 } },
+        };
         const d = evaluate(
           demo,
           baseRefund(demo, { amount: { currency: "EUR", minorUnits: 2500 } }),
+          { evidence: [evidence] },
         );
         expect(d.decision).toBe("require_approval");
         expect(reasonCodes(d)).toContain("CURRENCY_MISMATCH");
+      }));
+
+    test("evidence for another order -> block (INSUFFICIENT_EVIDENCE)", () =>
+      runCase(collector, SUITE, "mismatched order evidence -> block", () => {
+        const evidence = {
+          ...freshEvidence(demo),
+          source: { ...(freshEvidence(demo).source as Any), recordId: "ord_other" },
+          data: { orderId: "ord_other" },
+        };
+        const d = evaluate(demo, baseRefund(demo), { evidence: [evidence] });
+        expect(d.decision).toBe("block");
+        expect(reasonCodes(d)).toContain("INSUFFICIENT_EVIDENCE");
       }));
   });
 }

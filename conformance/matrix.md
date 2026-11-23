@@ -5,7 +5,7 @@ Per-case pass matrix for implementations in
 endpoint scenario), columns are implementations. **pass** = green in the latest
 recorded run; **n/a** = suite does not apply to that implementation.
 
-Latest recorded runs (2026-09-14): white-box **345 passed / 0 failed**
+Latest recorded runs (2026-11-23): white-box **346 passed / 0 failed**
 (TypeScript reference); black-box **22/22 passed** (v0.2 suites) and **29/29
 passed** (v0.3 `controlled-execution` profile) for both the TypeScript
 reference and the Python reference candidate.

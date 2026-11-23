@@ -207,6 +207,42 @@ def _deep_equal(a: Any, b: Any) -> bool:
     return stable_json(a) == stable_json(b)
 
 
+def _same_record_id(system: str, left: Any, right: Any) -> bool:
+    if left == right:
+        return True
+    if system != "shopify" or not isinstance(left, str) or not isinstance(right, str):
+        return False
+    def normalize(value: str) -> str | None:
+        match = re.fullmatch(r"(?:shopify_order_|ord_|#)?(\d{1,20})", value)
+        return match.group(1) if match else None
+    normalized_left = normalize(left)
+    return normalized_left is not None and normalized_left == normalize(right)
+
+
+def _evidence_supports_proposal(proposal: dict[str, Any], evidence: dict[str, Any]) -> bool:
+    if evidence.get("tenantId") != proposal.get("tenantId"):
+        return False
+    if evidence.get("caseId") is not None and evidence.get("caseId") != proposal.get("caseId"):
+        return False
+    data = evidence.get("data") or {}
+    amount = proposal.get("amount")
+    total = data.get("total") if isinstance(data.get("total"), dict) else {}
+    currencies = [data.get("currency"), total.get("currency")]
+    if amount and any(currency is not None and currency != amount.get("currency")
+                      for currency in currencies):
+        return False
+    params = proposal.get("params") or {}
+    source = evidence.get("source") or {}
+    order_id = params.get("orderId")
+    if isinstance(order_id, str):
+        return (_same_record_id(source.get("system", ""), source.get("recordId"), order_id)
+                or _same_record_id(source.get("system", ""), data.get("orderId"), order_id))
+    customer_id = params.get("customerId")
+    if isinstance(customer_id, str):
+        return source.get("recordId") == customer_id or data.get("customerId") == customer_id
+    return True
+
+
 def evaluate(
     proposal: dict[str, Any],
     *,
@@ -332,6 +368,11 @@ def evaluate(
     if missing_ids:
         add("INSUFFICIENT_EVIDENCE",
             "referenced evidence was not loaded: " + ", ".join(missing_ids), "block")
+    unsupported = [e for e in referenced if not _evidence_supports_proposal(proposal, e)]
+    if unsupported:
+        add("INSUFFICIENT_EVIDENCE",
+            "referenced evidence does not bind to the proposal scope, action parameters, or currency: "
+            + ", ".join(e["id"] for e in unsupported), "block")
     stale = [
         e for e in referenced
         if (e.get("expiresAt") and _parse_ms(e["expiresAt"]) < now_ms)

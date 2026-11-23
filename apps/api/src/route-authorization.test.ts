@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import type { ActionProposal, Approval } from "@osas/core";
 import { buildApp } from "./app.js";
+import { captureCreditEvidence } from "./test-evidence.js";
 
 /**
  * P0-1 route authorization: approval decisions and proposal creation are
@@ -20,6 +21,7 @@ afterEach(async () => {
 });
 
 async function pendingApproval(app: FastifyInstance): Promise<{ proposal: ActionProposal; approval: Approval }> {
+  const evidence = await captureCreditEvidence(app);
   const created = await app.inject({
     method: "POST",
     url: "/v1/proposals",
@@ -33,7 +35,7 @@ async function pendingApproval(app: FastifyInstance): Promise<{ proposal: Action
       requestedPermission: "request-approval",
       requestedBy: { actorType: "model", actorId: "mock-local" },
       amount: { currency: "USD", minorUnits: 12000 },
-      evidenceIds: ["ev_ord_small"],
+      evidenceIds: [evidence.id],
       idempotencyKey: `idem_p01_${Math.random().toString(36).slice(2)}`,
     },
   });

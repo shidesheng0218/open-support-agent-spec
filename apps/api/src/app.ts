@@ -35,7 +35,7 @@ import {
   type ExecutionModeConfig,
   type ShadowRunStore,
 } from "@osas/ecommerce-shadow";
-import { createSandboxAdapter, createSeededAdapter } from "./seed.js";
+import { createEmptyAdapter, createSandboxAdapter, createSeededAdapter } from "./seed.js";
 import { SYSTEM_PRINCIPAL, loggerOptions, registerPlugins } from "./plugins.js";
 import { createAuthHook, loadAuthConfig, type AuthConfig } from "./auth.js";
 import {
@@ -142,16 +142,13 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
 
   // P0-3 fix: when storage=postgres and no adapter is provided, use PostgresSupportAdapter.
   // Sandbox mode still uses createSandboxAdapter for synthetic execution.
-  let adapter: SupportAdapter;
+  let adapter: SupportAdapter | undefined;
   if (opts.adapter) {
     adapter = opts.adapter;
   } else if (executionMode.mode === "sandbox") {
     adapter = createSandboxAdapter();
-  } else if (storage.mode === "postgres") {
-    // PostgresSupportAdapter will be initialized after pool creation
-    adapter = null as unknown as SupportAdapter; // temporary, replaced below
-  } else {
-    adapter = createSeededAdapter();
+  } else if (storage.mode !== "postgres") {
+    adapter = env.SEED_DEMO === "false" ? createEmptyAdapter() : createSeededAdapter();
   }
 
   const app = Fastify({ logger: opts.logger === false ? false : loggerOptions });
@@ -162,7 +159,6 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
   app.log.info({ posture: postureReport.posture }, "security posture summary");
   for (const warning of postureReport.warnings) app.log.warn(warning);
   await app.register(cors, { origin: true });
-  app.decorate("adapter", adapter);
   app.decorate("executionMode", executionMode);
   // In-memory stores are the fallback ONLY when PostgreSQL does not supply
   // them. Fastify 5 refuses to re-decorate, so decorating here unconditionally
@@ -186,12 +182,12 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
     const pool = createPool(storage.databaseUrl!);
     await assertConnectable(pool);
 
-    // P0-3 fix: initialize PostgresSupportAdapter and hydrate audit chain heads (P0-4 fix)
+    // Initialize the persistent adapter; audit heads are allocated transactionally per tenant.
     if (!opts.adapter && executionMode.mode !== "sandbox") {
       const pgAdapter = new PostgresSupportAdapter(pool);
       await pgAdapter.initialize();
       adapter = pgAdapter;
-      app.log.info("PostgresSupportAdapter initialized with audit chain hydration");
+      app.log.info("PostgresSupportAdapter initialized with transactional audit chain allocation");
     }
 
     app.decorate("executionStore", new PostgresExecutionStore(pool));
@@ -211,6 +207,8 @@ export async function buildApp(opts: BuildAppOptions = {}): Promise<FastifyInsta
     app.decorate("executionStore", new InMemoryExecutionStore());
     app.decorate("policyStore", new InMemoryPolicyStore());
   }
+  if (!adapter) throw new Error("No SupportAdapter was initialized for the configured runtime");
+  app.decorate("adapter", adapter);
   app.decorate("usageStore", usageStore);
   app.decorate("shadowRunStore", shadowRunStore);
 

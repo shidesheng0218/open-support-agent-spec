@@ -4,6 +4,7 @@ import {
   NEVER_AUTO_EXECUTE_ACTION_TYPES,
   type ActionProposal,
   type ActionType,
+  type Evidence,
   type PolicyRule,
 } from "@osas/core";
 
@@ -36,6 +37,44 @@ const DUPLICATE_STATUSES = new Set([
   "pending_approval",
   "approved",
 ]);
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+function sameRecordId(system: string, left: string, right: string): boolean {
+  if (left === right) return true;
+  if (system !== "shopify") return false;
+  const normalize = (value: string) => /^(?:shopify_order_|ord_|#)?(\d{1,20})$/.exec(value)?.[1];
+  const normalizedLeft = normalize(left);
+  return normalizedLeft !== undefined && normalizedLeft === normalize(right);
+}
+
+function evidenceSupportsProposal(proposal: ActionProposal, evidence: Evidence): boolean {
+  if (evidence.tenantId !== proposal.tenantId) return false;
+  if (evidence.caseId !== undefined && evidence.caseId !== proposal.caseId) return false;
+  if (proposal.amount) {
+    const currencies = [
+      typeof evidence.data.currency === "string" ? evidence.data.currency : undefined,
+      isRecord(evidence.data.total) && typeof evidence.data.total.currency === "string"
+        ? evidence.data.total.currency
+        : undefined,
+    ];
+    if (currencies.some((currency) => currency !== undefined && currency !== proposal.amount?.currency)) {
+      return false;
+    }
+  }
+  const orderId = proposal.params.orderId;
+  if (typeof orderId === "string") {
+    return sameRecordId(evidence.source.system, evidence.source.recordId, orderId) ||
+      (typeof evidence.data.orderId === "string" &&
+        sameRecordId(evidence.source.system, evidence.data.orderId, orderId));
+  }
+  const customerId = proposal.params.customerId;
+  if (typeof customerId === "string") {
+    return evidence.source.recordId === customerId || evidence.data.customerId === customerId;
+  }
+  return true;
+}
 
 /**
  * CONTRACTS.md §4 — deterministic policy evaluation.
@@ -254,6 +293,14 @@ export function evaluateProposal(
     add(
       "INSUFFICIENT_EVIDENCE",
       `referenced evidence was not loaded: ${missingIds.join(", ")}`,
+      "block",
+    );
+  }
+  const unsupported = referenced.filter((evidence) => !evidenceSupportsProposal(proposal, evidence));
+  if (unsupported.length > 0) {
+    add(
+      "INSUFFICIENT_EVIDENCE",
+      `referenced evidence does not bind to the proposal scope, action parameters, or currency: ${unsupported.map((evidence) => evidence.id).join(", ")}`,
       "block",
     );
   }
