@@ -156,7 +156,7 @@ export interface SupportAdapter {
   // proposal persistence used by the API/engine (mock keeps in memory; BYO maps to real store)
   getProposal(ctx, id): Promise<ActionProposal>;
   listProposals(ctx, q: { caseId?: string; status?: ProposalStatus }): Promise<ActionProposal[]>;
-  updateProposalStatus(ctx, id: string, status: ProposalStatus, patch?: Partial<ActionProposal>): Promise<ActionProposal>;
+  updateProposalStatus(ctx, id: string, status: ProposalStatus, patch?: Partial<ActionProposal>, options?: { expectedStatus?: ProposalStatus }): Promise<ActionProposal>;
   appendAuditEvent(ctx, e: Omit<AuditEvent, "id"|"specVersion"|"createdAt">): Promise<AuditEvent>;
   listAuditEvents(ctx, q: { caseId?: string; proposalId?: string }): Promise<AuditEvent[]>;
   createApproval(ctx, a: Omit<Approval, "id"|"specVersion"|"createdAt">): Promise<Approval>;
@@ -173,7 +173,7 @@ export interface SupportAdapter {
   getCapabilities?(ctx): Promise<CapabilityManifest>;
 }
 ```
-Package also ships `templates/byo-adapter.template.ts` — a copy-paste starting point with TODOs for real systems (Zendesk/Shopify/Stripe-agnostic). Adapter methods must throw `AdapterNotFoundError` (→ API 404) / `AdapterPermissionError` (→ 403) from @osas/adapter errors.ts.
+Package also ships `templates/byo-adapter.template.ts` — a copy-paste starting point with TODOs for real systems (Zendesk/Shopify/Stripe-agnostic). Adapter methods must throw `AdapterNotFoundError` (→ API 404) / `AdapterPermissionError` (→ 403) from @osas/adapter errors.ts. Proposal updates must call `@osas/core` `assertProposalUpdate`; when `expectedStatus` is supplied, the persistent write must condition on that status and treat zero affected rows as a conflict. Same-status patches must not change the action. Approval decisions must use an atomic pending-only write and never overwrite an existing decision.
 
 ## 7. MCP mapping (@osas/mcp-server)
 

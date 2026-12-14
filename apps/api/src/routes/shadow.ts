@@ -31,7 +31,7 @@ import { ctxFor } from "./basic.js";
 export async function shadowRoutes(app: FastifyInstance): Promise<void> {
   const adapter: SupportAdapter = app.adapter;
 
-  const embed = async (req: { tenantId: string }, runProposalId: string) => {
+  const embed = async (req: Parameters<typeof ctxFor>[0], runProposalId: string) => {
     const ctx = ctxFor(req);
     try {
       return await adapter.getProposal(ctx, runProposalId);
@@ -41,7 +41,7 @@ export async function shadowRoutes(app: FastifyInstance): Promise<void> {
   };
 
   const embedEvidence = async (
-    req: { tenantId: string },
+    req: Parameters<typeof ctxFor>[0],
     evidenceIds: string[],
   ): Promise<Evidence[]> => collectEvidence(adapter, ctxFor(req), evidenceIds);
 
@@ -59,7 +59,7 @@ export async function shadowRoutes(app: FastifyInstance): Promise<void> {
     const policy = await resolveActivePolicy(adapter, app.policyStore, ctx, ctx.tenantId);
     const recentProposals = await adapter.listProposals(ctx, { caseId: proposal.caseId });
     const injectionSuspected =
-      body.injectionSuspected ?? detectInjection(JSON.stringify(proposal.params ?? {}));
+      body.injectionSuspected === true || detectInjection(JSON.stringify(proposal.params ?? {}));
 
     const decision = evaluateProposal(proposal, {
       customer,

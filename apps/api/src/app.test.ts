@@ -8,6 +8,7 @@ import type { Evidence } from "@osas/core";
 import { buildApp } from "./app.js";
 
 const TENANT = "tenant_demo";
+const ADMIN = { "x-osas-role": "policy_admin" };
 const ctx: ToolContext = {
   tenantId: TENANT,
   principal: { actorType: "system", actorId: "vitest", permission: "execute" },
@@ -69,7 +70,7 @@ async function evaluate(id: string, body: Record<string, unknown> = {}) {
 }
 
 async function execute(id: string) {
-  return app.inject({ method: "POST", url: `/v1/proposals/${id}/execute`, payload: {} });
+  return app.inject({ method: "POST", url: `/v1/proposals/${id}/execute`, headers: ADMIN, payload: {} });
 }
 
 describe("health & meta", () => {
@@ -272,6 +273,7 @@ describe("policy + execution flows (§4/§5)", () => {
     const reconcileRes = await app.inject({
       method: "POST",
       url: `/v1/proposals/${proposal.id}/reconcile`,
+      headers: ADMIN,
       payload: { outcome: "succeeded", note: "provider confirmed" },
     });
     expect(reconcileRes.statusCode).toBe(200);

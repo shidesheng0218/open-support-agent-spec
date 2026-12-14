@@ -631,13 +631,18 @@ def resolve_customer(proposal: dict[str, Any]) -> dict[str, Any] | None:
     return next((c for c in fixtures()["customers"] if c["id"] == case.get("customerId")), None)
 
 
-def evaluate_stored(proposal: dict[str, Any], actor_id: str) -> dict[str, Any]:
+def evaluate_stored(
+    proposal: dict[str, Any], actor_id: str, injection_suspected: bool = False,
+) -> dict[str, Any]:
+    if proposal.get("status") != "proposed":
+        raise HttpError(409, "CONFLICT", f"proposal status {proposal.get('status')} cannot be evaluated again")
     decision = evaluate(
         proposal,
         customer=resolve_customer(proposal),
         evidence=[e for e in fixtures()["evidence"] if e["id"] in proposal.get("evidenceIds", [])],
         policy=active_policy(proposal["tenantId"]),
         recent_proposals=list(STATE["proposals"].values()),
+        injection_suspected=injection_suspected or detect_injection(stable_json(proposal.get("params", {}))),
     )
     if decision["decision"] == "auto_execute":
         proposal["status"] = "approved"
@@ -781,8 +786,8 @@ def create_proposal(body: dict[str, Any], tenant: str, actor_id: str) -> dict[st
         "actionType": body["actionType"],
         "reasonCode": body["reasonCode"],
         "params": copy.deepcopy(body.get("params", {})),
-        "requestedPermission": body["requestedPermission"],
-        "requestedBy": copy.deepcopy(body["requestedBy"]),
+        "requestedPermission": "request-approval",
+        "requestedBy": {"actorType": "human", "actorId": actor_id},
         "evidenceIds": copy.deepcopy(body.get("evidenceIds", [])),
         "idempotencyKey": body["idempotencyKey"],
         "status": "proposed",
@@ -1044,6 +1049,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.role != "policy_admin":
             raise HttpError(403, "POLICY_ADMIN_REQUIRED", "policy administration requires the policy_admin role")
 
+    def require_roles(self, *roles: str) -> None:
+        if self.role not in roles:
+            raise HttpError(403, "FORBIDDEN", f"operation requires one of: {', '.join(roles)}")
+
     def check_conformance_key(self) -> None:
         given = hashlib.sha256(self.headers.get("x-osas-conformance-key", "").encode()).digest()
         expected = hashlib.sha256(self.conformance_key.encode()).digest()
@@ -1141,6 +1150,7 @@ class Handler(BaseHTTPRequestHandler):
         body = self.read_json()
         try:
             if path == "/v1/chat":
+                self.require_roles("support_agent", "policy_admin")
                 return self.send_json(200, handle_chat(body, self.tenant, self.actor_id))
 
             if path == "/v1/validate":
@@ -1170,6 +1180,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, {"loaded": name, "snapshot": snapshot(self.tenant)})
 
             if path == "/v1/proposals":
+                self.require_roles("support_agent", "policy_admin")
                 proposal = create_proposal(body, self.tenant, self.actor_id)
                 return self.send_json(200 if proposal.get("replayed") else 201, proposal)
 
@@ -1177,11 +1188,17 @@ class Handler(BaseHTTPRequestHandler):
                 parts = path.split("/")
                 proposal_id = parts[3]
                 action = parts[4] if len(parts) > 4 else ""
+                if action == "evaluate":
+                    self.require_roles("support_agent", "policy_admin")
+                elif action in ("execute", "reconcile"):
+                    self.require_policy_admin()
                 proposal = STATE["proposals"].get(proposal_id)
                 if not proposal:
                     raise HttpError(404, "NOT_FOUND", path)
                 if action == "evaluate":
-                    return self.send_json(200, evaluate_stored(proposal, self.actor_id))
+                    return self.send_json(200, evaluate_stored(
+                        proposal, self.actor_id, body.get("injectionSuspected") is True,
+                    ))
                 if action == "execute":
                     return self.send_json(200, execute_stored(proposal, self.actor_id))
                 if action == "reconcile":

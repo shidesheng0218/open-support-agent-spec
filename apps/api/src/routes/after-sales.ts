@@ -13,6 +13,7 @@ import {
 } from "@osas/core";
 import { requireAdapterCapability, type SupportAdapter, type ToolContext } from "@osas/adapter";
 import { SchemaInvalidError } from "../plugins.js";
+import { requireRole } from "../auth.js";
 import { ctxFor } from "./basic.js";
 import {
   audit,
@@ -229,6 +230,7 @@ export async function afterSalesRoutes(app: FastifyInstance): Promise<void> {
   };
 
   app.post("/v1/after-sales/intake", async (req, reply) => {
+    requireRole(req, "support_agent", "policy_admin");
     const ctx = ctxFor(req);
     const body = (req.body ?? {}) as Record<string, unknown>;
     if (!isScenario(body.scenarioCode) || typeof body.idempotencyKey !== "string" || body.idempotencyKey.trim() === "") {
@@ -282,6 +284,7 @@ export async function afterSalesRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post("/v1/after-sales/cases/:id/evaluate", async (req) => {
+    requireRole(req, "support_agent", "policy_admin");
     const ctx = ctxFor(req);
     const { id } = req.params as { id: string };
     const record = await app.afterSalesStore.get(ctx.tenantId, id);

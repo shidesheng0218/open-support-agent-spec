@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { ConflictError, SchemaInvalidError } from "../plugins.js";
 import { ForbiddenError } from "../auth.js";
 import { audit, runReconcile } from "../domain.js";
-import { ctxFor } from "./basic.js";
+import { systemCtxFor } from "./basic.js";
 import { syncAfterSalesCaseStatus } from "./after-sales.js";
 
 export async function providerEventRoutes(app: FastifyInstance): Promise<void> {
@@ -40,7 +40,7 @@ export async function providerEventRoutes(app: FastifyInstance): Promise<void> {
       ]);
     }
     const payload = body.payload as Record<string, unknown>;
-    const ctx = ctxFor(req);
+    const ctx = systemCtxFor(req);
     let event: ProviderEvent;
     if (body.provider === "ucp" || body.provider === "acp") {
       try {

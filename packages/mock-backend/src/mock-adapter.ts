@@ -6,6 +6,7 @@ import {
   type SupportAdapter,
   type ToolContext,
 } from "@osas/adapter";
+import { assertProposalUpdate, IllegalTransitionError } from "@osas/core";
 import type {
   ActionProposal,
   Approval,
@@ -613,9 +614,11 @@ export class MockSupportAdapter implements SupportAdapter {
     id: string,
     status: ProposalStatus,
     patch?: Partial<ActionProposal>,
+    options?: { expectedStatus?: ProposalStatus },
   ): Promise<ActionProposal> {
     this.check(ctx, "draft");
     const existing = this.requireTenant(this.proposals, ctx, id, "ActionProposal");
+    assertProposalUpdate(existing, status, patch, options?.expectedStatus);
     const updated: ActionProposal = {
       ...existing,
       ...clone(patch ?? {}),
@@ -718,6 +721,9 @@ export class MockSupportAdapter implements SupportAdapter {
   ): Promise<Approval> {
     this.check(ctx, "draft");
     const existing = this.requireTenant(this.approvals, ctx, id, "Approval");
+    if (existing.status !== "pending") {
+      throw new IllegalTransitionError("Approval", existing.status, decision);
+    }
     const updated: Approval = {
       ...existing,
       status: decision,

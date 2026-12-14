@@ -267,11 +267,13 @@ export class ByoSupportAdapter implements SupportAdapter {
     id: string,
     status: ProposalStatus,
     patch?: Partial<ActionProposal>,
+    options?: { expectedStatus?: ProposalStatus },
   ): Promise<ActionProposal> {
     this.check(ctx, "draft");
-    // TODO: persist status + patch (e.g. policyDecision). Transition legality is
-    // enforced by @osas/core's transitionProposal in the engine — the adapter
-    // only stores.
+    // TODO: load the proposal and call @osas/core assertProposalUpdate(existing,
+    // status, patch, options?.expectedStatus). Persist with a conditional write
+    // against options?.expectedStatus when supplied; zero affected rows is a
+    // conflict. Same-status patches must not change the action.
     throw new Error(`TODO: implement updateProposalStatus for ${id} → ${status}`);
   }
 
@@ -322,8 +324,10 @@ export class ByoSupportAdapter implements SupportAdapter {
     comment?: string,
   ): Promise<Approval> {
     this.check(ctx, "draft");
-    // TODO: record the human decision (status, approverId, comment, decidedAt).
-    // The API layer — not this adapter — then drives execution for approvals.
+    // TODO: atomically update only a pending approval with the human decision
+    // (status, approverId, comment, decidedAt). Any other current state or zero
+    // affected rows is a conflict; never overwrite an existing decision. The
+    // API layer — not this adapter — then drives execution for approvals.
     throw new Error(`TODO: implement decideApproval for ${id}`);
   }
 

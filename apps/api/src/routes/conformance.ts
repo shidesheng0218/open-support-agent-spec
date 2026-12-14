@@ -5,7 +5,7 @@ import { verifyAuditChain } from "@osas/policy-engine";
 import { createDemoFixtures, type DemoFixtures } from "@osas/mock-backend";
 import { ForbiddenError } from "../auth.js";
 import { SchemaInvalidError } from "../plugins.js";
-import { ctxFor } from "./basic.js";
+import { systemCtxFor } from "./basic.js";
 
 /**
  * Conformance Mode endpoints (Milestone 4) — TEST ONLY.
@@ -146,7 +146,7 @@ export async function conformanceRoutes(app: FastifyInstance): Promise<void> {
 
   app.post("/v1/conformance/reset", async (req) => {
     await resetAll(app, createDemoFixtures());
-    return { reset: true, fixture: "demo", snapshot: await snapshot(app, ctxFor(req)) };
+    return { reset: true, fixture: "demo", snapshot: await snapshot(app, systemCtxFor(req)) };
   });
 
   app.post("/v1/conformance/fixtures/load", async (req) => {
@@ -158,8 +158,8 @@ export async function conformanceRoutes(app: FastifyInstance): Promise<void> {
     }
     const fixtures = body.name === "demo" ? createDemoFixtures() : emptyFixtures();
     await resetAll(app, fixtures);
-    return { loaded: body.name, snapshot: await snapshot(app, ctxFor(req)) };
+    return { loaded: body.name, snapshot: await snapshot(app, systemCtxFor(req)) };
   });
 
-  app.get("/v1/conformance/snapshot", async (req) => snapshot(app, ctxFor(req)));
+  app.get("/v1/conformance/snapshot", async (req) => snapshot(app, systemCtxFor(req)));
 }

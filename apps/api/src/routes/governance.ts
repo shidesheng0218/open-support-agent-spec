@@ -9,7 +9,7 @@ import { SchemaInvalidError, ConflictError } from "../plugins.js";
 import { ForbiddenError } from "../auth.js";
 import { governanceActorForRequest } from "../governance.js";
 import { audit } from "../domain.js";
-import { ctxFor } from "./basic.js";
+import { systemCtxFor } from "./basic.js";
 
 /**
  * Governance control-plane routes (M1).
@@ -274,7 +274,7 @@ export async function governanceRoutes(app: FastifyInstance): Promise<void> {
     // governance plane can join the OSAS audit chain without a schema change.
     await audit(
       app.adapter,
-      ctxFor(req),
+      systemCtxFor(req),
       {
         eventType: "reconciliation_resolved",
         actorType: "human",

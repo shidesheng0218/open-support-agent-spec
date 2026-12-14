@@ -349,6 +349,45 @@ export function canTransitionProposal(from: ProposalStatus, to: ProposalStatus):
   return PROPOSAL_TRANSITIONS[from].includes(to);
 }
 
+const PROPOSAL_UPDATE_METADATA_KEYS = new Set(["id", "tenantId", "status", "updatedAt"]);
+
+function proposalValueEqual(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) return true;
+  if (Array.isArray(left) && Array.isArray(right)) {
+    return left.length === right.length && left.every((value, index) => proposalValueEqual(value, right[index]));
+  }
+  if (typeof left === "object" && left !== null && typeof right === "object" && right !== null) {
+    if (Array.isArray(left) || Array.isArray(right)) return false;
+    const leftRecord = left as Record<string, unknown>;
+    const rightRecord = right as Record<string, unknown>;
+    const keys = new Set([...Object.keys(leftRecord), ...Object.keys(rightRecord)]);
+    return [...keys].every((key) => proposalValueEqual(leftRecord[key], rightRecord[key]));
+  }
+  return false;
+}
+
+export function assertProposalUpdate(
+  existing: ActionProposal,
+  status: ProposalStatus,
+  patch?: Partial<ActionProposal>,
+  expectedStatus?: ProposalStatus,
+): void {
+  if (expectedStatus !== undefined && existing.status !== expectedStatus) {
+    throw new IllegalTransitionError("Proposal", expectedStatus, existing.status);
+  }
+  if (existing.status !== status && !canTransitionProposal(existing.status, status)) {
+    throw new IllegalTransitionError("Proposal", existing.status, status);
+  }
+  if (existing.status === status) {
+    for (const [key, value] of Object.entries(patch ?? {})) {
+      if (PROPOSAL_UPDATE_METADATA_KEYS.has(key)) continue;
+      if (!proposalValueEqual(value, existing[key as keyof ActionProposal])) {
+        throw new IllegalTransitionError("Proposal", existing.status, status);
+      }
+    }
+  }
+}
+
 /** Returns a new Case with the target status; throws IllegalTransitionError when illegal. */
 export function transitionCase(c: Case, to: CaseStatus): Case {
   if (!canTransitionCase(c.status, to)) {

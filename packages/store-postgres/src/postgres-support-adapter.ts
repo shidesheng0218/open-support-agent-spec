@@ -10,6 +10,7 @@ import {
   type ExchangeEligibility,
   type Permission,
 } from "@osas/adapter";
+import { assertProposalUpdate, IllegalTransitionError } from "@osas/core";
 import type {
   ActionProposal,
   Approval,
@@ -319,9 +320,11 @@ export class PostgresSupportAdapter implements SupportAdapter {
     id: string,
     status: ProposalStatus,
     patch?: Partial<ActionProposal>,
+    options?: { expectedStatus?: ProposalStatus },
   ): Promise<ActionProposal> {
     this.check(ctx, "draft");
     const existing = await this.getProposal(ctx, id);
+    assertProposalUpdate(existing, status, patch, options?.expectedStatus);
     const updated: ActionProposal = {
       ...existing,
       ...(patch ?? {}),
@@ -330,12 +333,16 @@ export class PostgresSupportAdapter implements SupportAdapter {
       status,
       updatedAt: new Date().toISOString(),
     };
-    await this.pool.query(
+    const result = await this.pool.query<{ payload: ActionProposal }>(
       `UPDATE proposals SET status = $1, payload = $2, updated_at = now()
-        WHERE tenant_id = $3 AND proposal_id = $4`,
-      [status, updated, ctx.tenantId, id],
+        WHERE tenant_id = $3 AND proposal_id = $4 AND status = $5
+        RETURNING payload`,
+      [status, updated, ctx.tenantId, id, options?.expectedStatus ?? existing.status],
     );
-    return updated;
+    if (!result.rows[0]) {
+      throw new IllegalTransitionError("Proposal", existing.status, status);
+    }
+    return result.rows[0].payload;
   }
 
   // ==================== Ecommerce reads ====================
@@ -710,6 +717,9 @@ export class PostgresSupportAdapter implements SupportAdapter {
   ): Promise<Approval> {
     this.check(ctx, "draft");
     const existing = await this.getApproval(ctx, id);
+    if (existing.status !== "pending") {
+      throw new IllegalTransitionError("Approval", existing.status, decision);
+    }
     const now = new Date().toISOString();
     const updated: Approval = {
       ...existing,
@@ -719,12 +729,16 @@ export class PostgresSupportAdapter implements SupportAdapter {
       decidedAt: now,
       updatedAt: now,
     };
-    await this.pool.query(
+    const result = await this.pool.query<{ payload: Approval }>(
       `UPDATE approvals SET status = $1, payload = $2, updated_at = now()
-        WHERE tenant_id = $3 AND approval_id = $4`,
+        WHERE tenant_id = $3 AND approval_id = $4 AND status = 'pending'
+        RETURNING payload`,
       [decision, updated, ctx.tenantId, id],
     );
-    return updated;
+    if (!result.rows[0]) {
+      throw new IllegalTransitionError("Approval", existing.status, decision);
+    }
+    return result.rows[0].payload;
   }
 
   // ==================== Handoffs ====================

@@ -8,7 +8,7 @@ import type { ModelTelemetry, UsageStore } from "@osas/model-gateway";
 import { SchemaInvalidError } from "../plugins.js";
 import type { AuditSink } from "../domain.js";
 import { audit, resolveActivePolicy, runEvaluation, runExecution } from "../domain.js";
-import { ctxFor } from "./basic.js";
+import { ctxFor, systemCtxFor } from "./basic.js";
 import { requireRole } from "../auth.js";
 import { draftFromModel } from "../model-draft.js";
 import {
@@ -359,7 +359,7 @@ export async function chatRoutes(app: FastifyInstance): Promise<void> {
 
     let execution;
     if (evaluation.decision.decision === "auto_execute" && app.executionMode.mode === "sandbox") {
-      execution = await runExecution(adapter, ctx, app.executionStore, evaluation.proposal, {
+      execution = await runExecution(adapter, systemCtxFor(req), app.executionStore, evaluation.proposal, {
         sink: app.auditStore,
         mode: app.executionMode.mode,
         attemptStore: app.executionAttemptStore,

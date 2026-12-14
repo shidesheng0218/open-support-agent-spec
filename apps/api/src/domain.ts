@@ -195,6 +195,9 @@ export async function runEvaluation(
     onApprovalRequested?: (ctx: ToolContext, proposal: ActionProposal, approval: Approval) => Promise<void>;
   } = {},
 ): Promise<EvaluationOutcome> {
+  if (proposal.status !== "proposed") {
+    throw new ConflictError(`Proposal ${proposal.id} has already been evaluated; create a new proposal for another evaluation`);
+  }
   const kase = await adapter.getCase(ctx, proposal.caseId);
   const customer = await adapter.getCustomer(ctx, kase.customerId);
   const evidence = await collectEvidence(adapter, ctx, proposal.evidenceIds);
@@ -211,6 +214,20 @@ export async function runEvaluation(
     injectionSuspected,
   });
 
+  const nextStatus =
+    decision.decision === "block"
+      ? "policy_rejected"
+      : decision.decision === "require_approval"
+        ? "pending_approval"
+        : "approved";
+  const updated = await adapter.updateProposalStatus(
+    ctx,
+    proposal.id,
+    nextStatus,
+    { policyDecision: decision },
+    { expectedStatus: "proposed" },
+  );
+
   await audit(adapter, ctx, {
     caseId: proposal.caseId,
     proposalId: proposal.id,
@@ -224,9 +241,6 @@ export async function runEvaluation(
   const handoffs: HumanHandoff[] = [];
 
   if (decision.decision === "block") {
-    const updated = await adapter.updateProposalStatus(ctx, proposal.id, "policy_rejected", {
-      policyDecision: decision,
-    });
     const seen = new Set<string>();
     for (const reason of decision.reasons) {
       const mapping = HANDOFF_BY_REASON[reason.code];
@@ -265,9 +279,6 @@ export async function runEvaluation(
   }
 
   if (decision.decision === "require_approval") {
-    const updated = await adapter.updateProposalStatus(ctx, proposal.id, "pending_approval", {
-      policyDecision: decision,
-    });
     // Fail-safe lifecycle: stamp the deadline derived from the policy's
     // approval.timeoutSeconds so read paths can report `expired` and decide
     // paths can refuse after the deadline (an undecided approval is denied).
@@ -301,9 +312,6 @@ export async function runEvaluation(
     return { proposal: updated, decision, approval, handoffs };
   }
 
-  const updated = await adapter.updateProposalStatus(ctx, proposal.id, "approved", {
-    policyDecision: decision,
-  });
   return { proposal: updated, decision, handoffs };
 }
 

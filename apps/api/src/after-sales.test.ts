@@ -275,7 +275,11 @@ describe("after-sales sandbox lifecycle", () => {
     const caseId = created.json().case.id as string;
     const evaluated = await app.inject({ method: "POST", url: `/v1/after-sales/cases/${caseId}/evaluate` });
     const proposalId = evaluated.json().proposal.id as string;
-    const executed = await app.inject({ method: "POST", url: `/v1/proposals/${proposalId}/execute` });
+    const executed = await app.inject({
+      method: "POST",
+      url: `/v1/proposals/${proposalId}/execute`,
+      headers: { "x-osas-role": "policy_admin" },
+    });
     expect(executed.statusCode).toBe(200);
     const detail = await app.inject({ method: "GET", url: `/v1/after-sales/cases/${caseId}` });
     expect(detail.json().case.status).toBe("resolved");
@@ -303,32 +307,54 @@ describe("after-sales sandbox lifecycle", () => {
     await app.inject({
       method: "POST",
       url: `/v1/proposals/${proposalId}/execute`,
+      headers: { "x-osas-role": "policy_admin" },
       payload: {},
     });
     // The first execution is deterministic success; create an uncertain case
     // through the normal proposal path to prove the vertical status sync.
+    const timeoutEvidence = await captureOrderEvidence(app, {
+      caseId: "case_refund",
+      orderId: "ord_large",
+      total: { currency: "USD", minorUnits: 90000 },
+    });
     const uncertain = await intake({
       scenarioCode: "refund_request",
       caseId: "case_refund",
-      orderId: "ord_small",
+      orderId: "ord_large",
       amount: { currency: "USD", minorUnits: 2500 },
-      evidenceIds: ["ev_ord_small"],
+      evidenceIds: [timeoutEvidence.id],
       message: "timeout simulation",
       idempotencyKey: "after_sandbox_uncertain_2",
     });
     const uncertainCaseId = uncertain.json().case.id as string;
+    const uncertainCreated = await app.inject({
+      method: "POST",
+      url: "/v1/proposals",
+      payload: {
+        caseId: "case_refund",
+        profile: "ecommerce",
+        actionType: "refund",
+        reasonCode: "damaged",
+        params: { orderId: "ord_large", simulate: "timeout" },
+        requestedPermission: "request-approval",
+        requestedBy: { actorType: "human", actorId: "after-sales-test" },
+        amount: { currency: "USD", minorUnits: 2500 },
+        evidenceIds: [timeoutEvidence.id],
+        idempotencyKey: "after_sandbox_uncertain_2",
+      },
+    });
+    const uncertainProposalId = uncertainCreated.json().id as string;
     const uncertainEval = await app.inject({
       method: "POST",
-      url: `/v1/after-sales/cases/${uncertainCaseId}/evaluate`,
+      url: `/v1/proposals/${uncertainProposalId}/evaluate`,
     });
-    const uncertainProposalId = uncertainEval.json().proposal.id as string;
-    await app.adapter.updateProposalStatus(
-      { tenantId: TENANT, principal: { actorType: "system", actorId: "test", permission: "execute" } },
-      uncertainProposalId,
-      "approved",
-      { params: { orderId: "ord_small", simulate: "timeout" } },
-    );
-    const uncertainExec = await app.inject({ method: "POST", url: `/v1/proposals/${uncertainProposalId}/execute` });
+    expect(uncertainEval.json().proposal.status).toBe("approved");
+    await app.afterSalesStore.update(TENANT, uncertainCaseId, { proposalId: uncertainProposalId });
+    const uncertainExec = await app.inject({
+      method: "POST",
+      url: `/v1/proposals/${uncertainProposalId}/execute`,
+      headers: { "x-osas-role": "policy_admin" },
+    });
     expect(uncertainExec.json().proposal.status).toBe("reconciliation_required");
     const before = await app.inject({ method: "GET", url: `/v1/after-sales/cases/${uncertainCaseId}` });
     expect(before.json().case.status).toBe("reconciliation_required");

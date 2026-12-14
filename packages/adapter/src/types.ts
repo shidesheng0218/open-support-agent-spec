@@ -154,6 +154,7 @@ export interface SupportAdapter {
     id: string,
     status: ProposalStatus,
     patch?: Partial<ActionProposal>,
+    options?: { expectedStatus?: ProposalStatus },
   ): Promise<ActionProposal>;
   appendAuditEvent(
     ctx: ToolContext,

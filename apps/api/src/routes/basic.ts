@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 import { requireAdapterCapability, type SupportAdapter, type ToolContext } from "@osas/adapter";
 import type { CaseStatus, Profile } from "@osas/core";
 import { verifyAuditChain } from "@osas/policy-engine";
@@ -25,7 +25,21 @@ const POLICY_SCHEMA = "core/tenant-policy";
 
 export { PROPOSAL_SCHEMA, POLICY_SCHEMA };
 
-export function ctxFor(req: { tenantId: string }, tenantId?: string): ToolContext {
+export function ctxFor(
+  req: Pick<FastifyRequest, "tenantId" | "principal">,
+  tenantId?: string,
+): ToolContext {
+  return {
+    tenantId: tenantId ?? req.tenantId,
+    principal: {
+      actorType: "human",
+      actorId: req.principal.actorId,
+      permission: req.principal.permission,
+    },
+  };
+}
+
+export function systemCtxFor(req: { tenantId: string }, tenantId?: string): ToolContext {
   return { tenantId: tenantId ?? req.tenantId, principal: SYSTEM_PRINCIPAL };
 }
 

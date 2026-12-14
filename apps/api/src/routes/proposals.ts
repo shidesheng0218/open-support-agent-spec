@@ -10,7 +10,7 @@ import type { Capability, ActionProposal, ProposalStatus } from "@osas/core";
 import { deepEqual } from "@osas/policy-engine";
 import { SPEC_VERSION, SchemaInvalidError, ConflictError } from "../plugins.js";
 import { audit, resolveActivePolicy, runEvaluation, runExecution, runReconcile } from "../domain.js";
-import { PROPOSAL_SCHEMA, ctxFor, validateSchema } from "./basic.js";
+import { PROPOSAL_SCHEMA, ctxFor, systemCtxFor, validateSchema } from "./basic.js";
 import { requireRole } from "../auth.js";
 import { syncAfterSalesCaseStatus } from "./after-sales.js";
 
@@ -88,7 +88,7 @@ export async function proposalRoutes(app: FastifyInstance): Promise<void> {
 
   app.post("/v1/proposals", async (req, reply) => {
     // P0-1 fix: verify the caller has permission to create proposals
-    requireRole(req, "policy_admin", "support_agent");
+    const principal = requireRole(req, "policy_admin", "support_agent");
     const ctx = ctxFor(req);
     await requireAdapterCapability(adapter, ctx, "proposal.write");
     const body = req.body as Record<string, unknown> | undefined;
@@ -103,10 +103,13 @@ export async function proposalRoutes(app: FastifyInstance): Promise<void> {
       id: `prop_unvalidated_${randomUUID()}`,
       specVersion: SPEC_VERSION,
       tenantId: ctx.tenantId,
+      requestedPermission: "request-approval",
+      requestedBy: { actorType: "human", actorId: principal.actorId },
       status: "proposed",
       createdAt: now,
       updatedAt: now,
     };
+    delete candidate.policyDecision;
     const result = await validateSchema(PROPOSAL_SCHEMA, candidate);
     if (!result.valid) throw new SchemaInvalidError(result.errors);
     const input = {
@@ -121,7 +124,6 @@ export async function proposalRoutes(app: FastifyInstance): Promise<void> {
       amount: candidate.amount,
       evidenceIds: candidate.evidenceIds,
       idempotencyKey: candidate.idempotencyKey,
-      policyDecision: candidate.policyDecision,
     } as ProposalInput;
 
     return serializeProposalRequest(
@@ -158,13 +160,14 @@ export async function proposalRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post("/v1/proposals/:id/evaluate", async (req) => {
+    requireRole(req, "support_agent", "policy_admin");
     const ctx = ctxFor(req);
     const { id } = req.params as { id: string };
     const body = (req.body ?? {}) as { injectionSuspected?: boolean };
     const proposal = await adapter.getProposal(ctx, id);
     const policy = await resolveActivePolicy(adapter, app.policyStore, ctx, ctx.tenantId);
     const outcome = await runEvaluation(adapter, ctx, proposal, {
-      injectionSuspected: body.injectionSuspected,
+      ...(body.injectionSuspected === true ? { injectionSuspected: true } : {}),
       policy,
       sink: app.auditStore,
       ...(app.slackApprovals ? { onApprovalRequested: app.slackApprovals.notify } : {}),
@@ -173,6 +176,7 @@ export async function proposalRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post("/v1/proposals/:id/execute", async (req) => {
+    requireRole(req, "policy_admin");
     const ctx = ctxFor(req);
     const { id } = req.params as { id: string };
     if (app.executionMode.mode !== "sandbox") {
@@ -199,7 +203,7 @@ export async function proposalRoutes(app: FastifyInstance): Promise<void> {
     const bindingApproval = approvals.find(
       (a) => a.proposalId === proposal.id && a.status === "approved",
     );
-    const outcome = await runExecution(adapter, ctx, app.executionStore, proposal, {
+    const outcome = await runExecution(adapter, systemCtxFor(req), app.executionStore, proposal, {
       sink: app.auditStore,
       mode: app.executionMode.mode,
       attemptStore: app.executionAttemptStore,
@@ -229,6 +233,7 @@ export async function proposalRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post("/v1/proposals/:id/reconcile", async (req) => {
+    requireRole(req, "policy_admin");
     const ctx = ctxFor(req);
     const { id } = req.params as { id: string };
     const body = (req.body ?? {}) as { outcome?: string; note?: string };

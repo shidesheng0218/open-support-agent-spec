@@ -13,7 +13,7 @@ import {
   runExecution,
   tryResolveActivePolicy,
 } from "../domain.js";
-import { ctxFor } from "./basic.js";
+import { ctxFor, systemCtxFor } from "./basic.js";
 import { requireRole } from "../auth.js";
 import { syncAfterSalesCaseStatus } from "./after-sales.js";
 
@@ -121,6 +121,15 @@ export async function decideApprovalCore(
         `closed as rejected — a new proposal may be created`,
     );
   }
+  if (effective.status !== "pending") {
+    throw new ConflictError(`approval ${id} is already ${effective.status}; an approval can only be decided once`);
+  }
+  const proposal = await adapter.getProposal(ctx, existing.proposalId);
+  if (proposal.status !== "pending_approval") {
+    throw new ConflictError(
+      `Proposal ${proposal.id} is "${proposal.status}"; only pending_approval proposals can be decided`,
+    );
+  }
   const approval = await adapter.decideApproval(ctx, id, body.decision, body.approverId, body.comment);
   await audit(adapter, ctx, {
     proposalId: approval.proposalId,
@@ -132,7 +141,6 @@ export async function decideApprovalCore(
     detail: { decision: body.decision, comment: body.comment },
   }, app.auditStore);
 
-  const proposal = await adapter.getProposal(ctx, approval.proposalId);
   let execution: Awaited<ReturnType<typeof runExecution>> | undefined;
   if (body.decision === "approved" && app.executionMode.mode === "sandbox") {
     // §5: human approval -> approved -> execute through the engine.
@@ -147,7 +155,7 @@ export async function decideApprovalCore(
     if (proposal.actionType === "exchange_request") {
       throw new NonExecutableActionError(proposal.actionType);
     }
-    execution = await runExecution(adapter, ctx, app.executionStore, approved, {
+    execution = await runExecution(adapter, systemCtxFor(ctx), app.executionStore, approved, {
       sink: app.auditStore,
       mode: app.executionMode.mode,
       attemptStore: app.executionAttemptStore,

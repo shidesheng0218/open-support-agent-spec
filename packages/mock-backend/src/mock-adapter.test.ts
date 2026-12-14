@@ -277,6 +277,49 @@ describe("MockSupportAdapter CRUD round-trips", () => {
     expect((await adapter.getApproval(ctx(), a.id)).status).toBe("approved");
   });
 
+  it("preserves the first approval decision on a repeated write", async () => {
+    const adapter = new MockSupportAdapter();
+    const p = await adapter.createActionProposal(ctx("draft"), proposalInput());
+    const a = await adapter.createApproval(ctx("draft"), {
+      tenantId: DEMO_TENANT_ID,
+      proposalId: p.id,
+      status: "pending",
+      policyVersion: "1.0.0",
+      requestedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+    await adapter.decideApproval(ctx(), a.id, "approved", "agent_1");
+
+    await expect(adapter.decideApproval(ctx(), a.id, "rejected", "agent_2")).rejects.toMatchObject({
+      name: "IllegalTransitionError",
+    });
+    expect((await adapter.getApproval(ctx(), a.id)).status).toBe("approved");
+  });
+
+  it("rejects an illegal proposal transition without changing the terminal state", async () => {
+    const adapter = new MockSupportAdapter();
+    const p = await adapter.createActionProposal(ctx("draft"), proposalInput());
+    await adapter.updateProposalStatus(ctx(), p.id, "policy_rejected");
+
+    await expect(adapter.updateProposalStatus(ctx(), p.id, "approved")).rejects.toMatchObject({
+      name: "IllegalTransitionError",
+    });
+    expect((await adapter.getProposal(ctx(), p.id)).status).toBe("policy_rejected");
+  });
+
+  it("rejects action changes disguised as a same-status proposal write", async () => {
+    const adapter = new MockSupportAdapter();
+    const p = await adapter.createActionProposal(ctx("draft"), proposalInput());
+    await adapter.updateProposalStatus(ctx(), p.id, "approved");
+
+    await expect(
+      adapter.updateProposalStatus(ctx(), p.id, "approved", {
+        params: { orderId: "ord_large" },
+      }),
+    ).rejects.toMatchObject({ name: "IllegalTransitionError" });
+    expect((await adapter.getProposal(ctx(), p.id)).params).toEqual({ orderId: "ord_small" });
+  });
+
   it("handoff create/list/update round-trip", async () => {
     const adapter = new MockSupportAdapter();
     const h = await adapter.createHandoff(ctx("draft"), {

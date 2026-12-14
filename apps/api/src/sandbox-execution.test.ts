@@ -3,6 +3,7 @@ import type { FastifyInstance } from "fastify";
 import { buildApp } from "./app.js";
 
 let app: FastifyInstance | undefined;
+const ADMIN = { "x-osas-role": "policy_admin" };
 
 afterEach(async () => {
   await app?.close();
@@ -30,7 +31,7 @@ describe("sandbox execution mode", () => {
     });
     const id = proposal.json().id as string;
     await app.inject({ method: "POST", url: `/v1/proposals/${id}/evaluate` });
-    const executed = await app.inject({ method: "POST", url: `/v1/proposals/${id}/execute` });
+    const executed = await app.inject({ method: "POST", url: `/v1/proposals/${id}/execute`, headers: ADMIN });
     expect(executed.statusCode).toBe(409);
     expect(executed.json().error.code).toBe("CONFLICT");
     const saved = await app.inject({ method: "GET", url: `/v1/proposals/${id}` });
@@ -74,7 +75,7 @@ describe("sandbox execution mode", () => {
     const id = proposal.json().id as string;
     const evaluated = await app.inject({ method: "POST", url: `/v1/proposals/${id}/evaluate` });
     expect(evaluated.json().proposal.status).toBe("approved");
-    const executed = await app.inject({ method: "POST", url: `/v1/proposals/${id}/execute` });
+    const executed = await app.inject({ method: "POST", url: `/v1/proposals/${id}/execute`, headers: ADMIN });
     expect(executed.statusCode).toBe(409);
     expect((await app.inject({ method: "GET", url: `/v1/proposals/${id}` })).json().status).toBe("approved");
   });
@@ -117,7 +118,7 @@ describe("sandbox execution mode", () => {
     expect(evaluated.statusCode).toBe(200);
     expect(evaluated.json().proposal.status).toBe("approved");
 
-    const executed = await app.inject({ method: "POST", url: `/v1/proposals/${id}/execute` });
+    const executed = await app.inject({ method: "POST", url: `/v1/proposals/${id}/execute`, headers: ADMIN });
     expect(executed.statusCode).toBe(200);
     expect(executed.json().execution).toMatchObject({
       status: "succeeded",
@@ -159,7 +160,7 @@ describe("sandbox execution mode", () => {
     });
     const id = proposal.json().id as string;
     await app.inject({ method: "POST", url: `/v1/proposals/${id}/evaluate` });
-    const executed = await app.inject({ method: "POST", url: `/v1/proposals/${id}/execute` });
+    const executed = await app.inject({ method: "POST", url: `/v1/proposals/${id}/execute`, headers: ADMIN });
     expect(executed.statusCode).toBe(200);
     expect(executed.json().execution.status).toBe("uncertain");
     expect(executed.json().reconciliation.status).toBe("open");
